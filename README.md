@@ -18,28 +18,56 @@ click **Try the demo library** for a one-click tour, or **New project** to pick 
 > Releases are built automatically by GitHub Actions from a pushed version tag — see
 > [Releasing](#releasing) below.
 
-### Run from source (git)
+### Run from source
+
+**Requirements: [Node.js](https://nodejs.org/en/download) 20.9 or newer. That's it** — no
+Python, no Visual Studio, no C++ compiler. Every native dependency installs as a prebuilt
+binary.
+
+From a git clone:
 
 ```bash
 git clone https://github.com/Roialfassi/Smart-Gallery-Timeline.git
 cd Smart-Gallery-Timeline
-npm install          # native deps: better-sqlite3, sharp, ffmpeg-static
-npm run seed         # generate 56 demo photos across 5 trips (Paris, Rome, Tokyo, California, London)
-npm start            # serve http://127.0.0.1:4173
+npm install --omit=dev   # runtime only — skips the ~200 MB Electron build toolchain
+npm run seed             # generate 56 demo photos across 5 trips (Paris, Rome, Tokyo, California, London)
+npm start                # serve http://127.0.0.1:4173
 ```
+
+Or from a ZIP — no git required. Download
+[**the latest source ZIP**](https://github.com/Roialfassi/Smart-Gallery-Timeline/archive/refs/heads/main.zip),
+extract it, open a terminal in the extracted folder and run the same three commands.
 
 Open **http://127.0.0.1:4173**. You'll land on the **project launcher** — click
 **Try the demo library** for a one-click tour, or **New project** to start your own and
 **＋ Import photos** to copy folders/files into it. The five tabs are **Date · Map ·
 Timeline · Cluster · Slideshow**.
 
-> First `npm install` compiles native modules and downloads an ffmpeg binary; allow a minute.
+> Use plain `npm install` (without `--omit=dev`) only if you also want to build the Windows
+> desktop installer — see [Desktop app](#desktop-app--windows-installer).
 
-> **Network use:** your photos, catalog, and all processing stay on your machine, and the
-> reverse-geocoder is fully offline. The **map views are the one exception** — base map
-> tiles are fetched from a public tile server (ArcGIS) at runtime, so Map, Slideshow, and
-> the in-photo mini-map render blank tiles when you're offline. Leaflet itself is vendored
-> under `public/vendor/`, so the app shell and every non-map view work with no network.
+#### If something goes wrong
+
+Run **`npm run doctor`**. It checks your Node version and every dependency, and prints the
+exact fix for anything broken. Common cases:
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `NODE_MODULE_VERSION ... does not match` | You upgraded Node after installing | `npm rebuild better-sqlite3` — or delete `node_modules` and reinstall |
+| `gyp ERR!` / "Visual Studio not found" during install | Your Node version has no prebuilt binary yet (very new or very old) | Switch to Node 22 LTS, delete `node_modules`, reinstall |
+| Install hangs or fails downloading ffmpeg | Firewall/proxy blocking the ~80 MB download | `npm install --omit=dev --omit=optional` — everything works except MP4 export |
+| `EADDRINUSE :4173` | Port already taken | Set another port — PowerShell: `$env:PORT=4200; npm start` · macOS/Linux: `PORT=4200 npm start` |
+| Photos listed but tiles are blank | A thumbnail couldn't be rendered (unreadable source, or a very long path) | Re-run with `SGT_DEBUG=1` to print the reason per file |
+
+Nothing here is fatal to the catalog itself: **ffmpeg is optional** (only MP4 export needs
+it), and the app detects an `ffmpeg` already on your `PATH` if the bundled one is missing.
+
+> **Network use:** installing pulls packages from npm; after that the app is offline-first.
+> Your photos, catalog, and all processing stay on your machine, and the reverse-geocoder is
+> fully offline. The **map views are the one exception** — base map tiles are fetched from a
+> public tile server (ArcGIS) at runtime, so Map, Slideshow, and the in-photo mini-map render
+> blank tiles when you're offline. Leaflet itself is vendored under `public/vendor/`, so the
+> app shell and every non-map view work with no network.
 
 ## Projects
 
@@ -61,10 +89,17 @@ The app also ships as a installable Windows desktop application (Electron shell 
 the same server + UI). To build the installer:
 
 ```bash
-npm install
+npm install         # full install, including Electron (note: no --omit=dev here)
 npm run seed        # bundle the demo library into the installer (optional)
 npm run dist        # -> dist-installer/Smart Gallery Timeline Setup <ver>.exe
 ```
+
+> Unlike running from source, **building the installer does need a C++ toolchain**:
+> `better-sqlite3` publishes no prebuilt binary for Electron's ABI, so it is compiled
+> locally. On Windows install "Desktop development with C++" from the Visual Studio
+> Installer; on macOS `xcode-select --install`; on Linux `build-essential` + `python3`.
+> Close any running `npm start` server first — it holds the native binary open and the
+> rebuild will fail with `EPERM`.
 
 `npm run dist` produces a per-user NSIS installer (no admin required) that creates Start-menu
 and desktop shortcuts and registers an uninstaller. Running the installed app launches a
@@ -182,9 +217,11 @@ scripts/                 seed-demo.js, scan-cli.js, build-countries.js,
 
 | Command | Action |
 |---|---|
-| `npm start` | Run the server on `127.0.0.1:4173`. |
+| `npm start` | Run the server on `127.0.0.1:4173` (override with `PORT`). |
 | `npm run seed` | Regenerate the demo photo library. |
 | `npm run scan -- <path>` | Scan a folder from the CLI. |
+| `npm run doctor` | Check Node version + every dependency, and print how to fix what's broken. |
+| `npm test` | Run the test suite. |
 
 ## Configuration
 
@@ -193,6 +230,9 @@ recommendation weights/threshold, thumbnail sizes/qualities, stopwords, server h
 Each project stores its SQLite DB + thumbnails under its own `<base>/.smartgallery/`
 (`gallery.db`, `thumbnails/`); the recent-projects registry is `cache/projects.json`.
 
-> **Native module ABI:** Electron 33 and Node 20 use different ABIs for `better-sqlite3`.
-> `npm start`/`scan` and `npm run electron`/`pack`/`dist` each run `scripts/rebuild-native.js`
-> first to flip the binary to the right ABI (a no-op once built, tracked by a marker file).
+> **Native module ABI:** Node and Electron use different ABIs for `better-sqlite3`, so one
+> compiled binary can't serve both. `npm start`/`scan`/`test` and `npm run
+> electron`/`pack`/`dist` each run `scripts/rebuild-native.js` first to flip the binary to
+> the right ABI. For the Node side it verifies by actually loading the module (rather than
+> trusting a marker file), so upgrading Node is detected and repaired automatically instead
+> of failing at runtime.

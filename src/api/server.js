@@ -98,6 +98,15 @@ async function runExport(options) {
   }
 }
 
+/*
+ * Every catalog file we serve lives under the project's `.smartgallery/` folder,
+ * and `res.sendFile` defaults to `dotfiles: 'ignore'` — which reports a existing
+ * file as "Not Found" when any path segment starts with a dot. These paths are
+ * built by us from database rows, never from user-supplied request paths, so
+ * allowing dotfiles here doesn't widen what a caller can reach.
+ */
+const SEND_FILE_OPTS = { dotfiles: 'allow' };
+
 function createApp() {
   const app = express();
   // Import endpoints POST arbitrarily long arrays of source paths; the 100kb
@@ -222,7 +231,7 @@ function createApp() {
     const file = await thumbnails.resolveThumbnail(Number(req.params.id), size);
     if (!file || !fs.existsSync(file)) return err(res, 'PATH_NOT_FOUND', 404, 'Thumbnail unavailable');
     res.set('Cache-Control', 'public, max-age=86400');
-    res.type('image/jpeg').sendFile(file);
+    res.type('image/jpeg').sendFile(file, SEND_FILE_OPTS);
   }));
 
   // --- Original image bytes ---
@@ -235,7 +244,7 @@ function createApp() {
     }
     res.type(MIME['.' + photo.format] || 'application/octet-stream');
     res.set('Cache-Control', 'public, max-age=86400');
-    res.sendFile(photo.file_path);
+    res.sendFile(photo.file_path, SEND_FILE_OPTS);
   }));
 
   // --- Tag recommendations (weighted spatial/temporal/folder) ---
@@ -459,11 +468,13 @@ function createApp() {
     const file = path.join(runtimePaths.paths().cacheDir, 'export.mp4');
     if (!fs.existsSync(file)) return err(res, 'PATH_NOT_FOUND', 404, 'No export available yet');
     res.set('Content-Disposition', 'attachment; filename="journey.mp4"');
-    res.type('video/mp4').sendFile(file);
+    res.type('video/mp4').sendFile(file, SEND_FILE_OPTS);
   });
 
-  // SPA fallback
-  app.get('*', (req, res, next) => {
+  // SPA fallback. Written as plain middleware rather than a `'*'` route because
+  // Express 5's path-to-regexp rejects a bare `*` wildcard.
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
     if (req.path.startsWith('/api/')) return next();
     res.sendFile(path.join(pub, 'index.html'));
   });
