@@ -39,15 +39,40 @@ function thumbReady(file) {
   try { return fs.statSync(file).size > 0; } catch (_) { return false; }
 }
 
+/*
+ * Encode to a buffer and write it with Node's fs rather than handing the path to
+ * sharp's .toFile(). libvips opens paths through the plain Win32 API and so
+ * fails once the destination exceeds MAX_PATH (260 chars) — which a project
+ * nested a few folders deep reaches easily, given the 64-char content hash in
+ * every thumbnail name. Node's fs uses the long-path-aware calls and doesn't
+ * have that ceiling.
+ */
+/*
+ * A tier that can't be rendered is deliberately non-fatal — one unreadable file
+ * shouldn't abort a scan of thousands. But swallowing the reason entirely makes
+ * "my thumbnails are blank" impossible to diagnose, so set SGT_DEBUG=1 to see it.
+ */
+function debug(tier, file, e) {
+  if (process.env.SGT_DEBUG) console.warn(`[thumbnails] ${tier} failed for ${file}: ${e.message}`);
+}
+
+async function writeEncoded(pipeline, out) {
+  const buf = await pipeline.toBuffer();
+  await fsp.writeFile(out, buf);
+  return buf;
+}
+
 async function renderTier(srcPath, hash, sizeType) {
   const tier = TIERS[sizeType];
   const out = thumbFile(hash, sizeType);
   if (thumbReady(out)) return out;
-  await sharp(srcPath, { failOn: 'none' })
-    .rotate() // auto-orient using EXIF orientation
-    .resize({ width: tier.width, withoutEnlargement: true })
-    .jpeg({ quality: tier.quality })
-    .toFile(out);
+  await writeEncoded(
+    sharp(srcPath, { failOn: 'none' })
+      .rotate() // auto-orient using EXIF orientation
+      .resize({ width: tier.width, withoutEnlargement: true })
+      .jpeg({ quality: tier.quality }),
+    out
+  );
   return out;
 }
 
@@ -84,7 +109,7 @@ async function renderTiers(input, hash) {
         .toBuffer();
       await fsp.writeFile(out.PREVIEW, previewBuf);
       result.PREVIEW = out.PREVIEW;
-    } catch (_) { /* unsupported/corrupt source — non-fatal */ }
+    } catch (e) { debug('PREVIEW', out.PREVIEW, e); /* unsupported/corrupt source — non-fatal */ }
   }
 
   if (!result.MICRO) {
@@ -94,13 +119,15 @@ async function renderTiers(input, hash) {
       // carries no EXIF, so the .rotate() below is a harmless no-op for it and a
       // proper auto-orient when we fall back to the original source.
       const microInput = previewBuf || input;
-      await sharp(microInput, { failOn: 'none' })
-        .rotate()
-        .resize({ width: TIERS.MICRO.width, withoutEnlargement: true })
-        .jpeg({ quality: TIERS.MICRO.quality })
-        .toFile(out.MICRO);
+      await writeEncoded(
+        sharp(microInput, { failOn: 'none' })
+          .rotate()
+          .resize({ width: TIERS.MICRO.width, withoutEnlargement: true })
+          .jpeg({ quality: TIERS.MICRO.quality }),
+        out.MICRO
+      );
       result.MICRO = out.MICRO;
-    } catch (_) { /* non-fatal */ }
+    } catch (e) { debug('MICRO', out.MICRO, e); /* non-fatal */ }
   }
   return result;
 }

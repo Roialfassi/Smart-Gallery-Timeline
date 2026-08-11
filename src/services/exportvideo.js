@@ -3,9 +3,8 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const sharp = require('sharp');
-const ffmpegPath = require('ffmpeg-static');
 const { getDb } = require('../db/database');
 const { buildFilters } = require('../api/queries');
 const thumbnails = require('./thumbnails');
@@ -107,8 +106,46 @@ async function composeFrame(point, allPoints, proj, idx, outPath) {
     .toFile(outPath);
 }
 
+/*
+ * ffmpeg-static downloads a ~90 MB binary during `npm install`, which makes it
+ * the most failure-prone entry in the tree (proxies, offline installs, GitHub
+ * rate limits). It is declared an optionalDependency, so resolve it lazily —
+ * everything except MP4 export works fine without it, and a plain `ffmpeg` on
+ * PATH serves just as well.
+ */
+let ffmpegPathCache;
+function resolveFfmpeg() {
+  if (ffmpegPathCache !== undefined) return ffmpegPathCache;
+  ffmpegPathCache = null;
+  try {
+    const bundled = require('ffmpeg-static');
+    if (bundled && fs.existsSync(bundled)) ffmpegPathCache = bundled;
+  } catch (_) { /* optional dependency not installed */ }
+  if (!ffmpegPathCache) {
+    // Resolve a PATH-installed ffmpeg to its absolute location, so spawning it
+    // never needs a shell. Going through a shell on Windows would re-split the
+    // arguments on whitespace and mangle any project path containing a space.
+    const finder = process.platform === 'win32' ? 'where' : 'which';
+    const probe = spawnSync(finder, ['ffmpeg'], { encoding: 'utf8' });
+    if (!probe.error && probe.status === 0) {
+      const first = String(probe.stdout || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean)[0];
+      if (first && fs.existsSync(first)) ffmpegPathCache = first;
+    }
+  }
+  return ffmpegPathCache;
+}
+
 function runFfmpeg(args) {
   return new Promise((resolve, reject) => {
+    const ffmpegPath = resolveFfmpeg();
+    if (!ffmpegPath) {
+      const e = new Error(
+        'MP4 export needs ffmpeg, which is not installed. Run `npm install ffmpeg-static` ' +
+        'to fetch the bundled build, or install ffmpeg and put it on your PATH.'
+      );
+      e.errorCode = 'PATH_NOT_FOUND';
+      return reject(e);
+    }
     const proc = spawn(ffmpegPath, args);
     let stderr = '';
     proc.stderr.on('data', (d) => { stderr += d.toString(); });
@@ -125,6 +162,15 @@ async function exportMp4({ filters = {}, secondsPerPhoto = 2.5, music = null, on
   const points = loadPoints(filters);
   if (points.length === 0) {
     const e = new Error('No geotagged photos match the current filters to export.');
+    e.errorCode = 'PATH_NOT_FOUND';
+    throw e;
+  }
+  // Check the encoder up front rather than after composing every frame.
+  if (!resolveFfmpeg()) {
+    const e = new Error(
+      'MP4 export needs ffmpeg, which is not installed. Run `npm install ffmpeg-static` ' +
+      'to fetch the bundled build, or install ffmpeg and put it on your PATH.'
+    );
     e.errorCode = 'PATH_NOT_FOUND';
     throw e;
   }
@@ -168,4 +214,4 @@ async function exportMp4({ filters = {}, secondsPerPhoto = 2.5, music = null, on
   }
 }
 
-module.exports = { exportMp4, ffmpegPath };
+module.exports = { exportMp4, resolveFfmpeg };
