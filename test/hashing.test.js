@@ -47,3 +47,9 @@ test('read-only formats fall back to a full-file SHA-256', () => {
   fs.writeFileSync(p, Buffer.from('definitely not a real heic file'));
   assert.strictEqual(computeContentHash(p, 'heic'), fullFileSha256(p));
 });
+
+// Close the catalog first: Windows can't delete an open file.
+require('node:test').after(() => {
+  require('../src/db/database').closeDb();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});

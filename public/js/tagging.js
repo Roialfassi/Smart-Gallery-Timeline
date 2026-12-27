@@ -1,6 +1,6 @@
 'use strict';
 
-/* Tag editor + recommendation chips (Phase 3), rendered inside the lightbox. */
+/* Tag editor + recommendation chips (Phase 3), rendered inside the viewer. */
 
 window.Tagging = (function () {
   function isWritable(d) {
@@ -9,23 +9,22 @@ window.Tagging = (function () {
 
   function render(detail, host) {
     const writable = isWritable(detail);
-    const tip = writable ? '' :
-      'Tag write-back to the file header is only supported for JPEG in this build. Tags for PNG, WebP, HEIC and RAW are stored in the app database only.';
+    host.dataset.photoId = String(detail.id);
     host.innerHTML = `
-      <div class="tag-edit">
-        <h3 style="font-size:13px;margin:0 0 6px">Tags</h3>
-        <div class="tag-chips" id="curTags"></div>
-        <div id="recos"></div>
-        <div class="tag-input-row">
-          <input id="tagInput" placeholder="Add a tag…" autocomplete="off" />
-          <button class="btn btn-sm btn-primary" id="addTagBtn">Add</button>
-        </div>
-        <div class="writeback-row">
-          <label><input type="checkbox" checked disabled /> Apply to database index (instant search &amp; clustering)</label>
-          <label class="${writable ? '' : 'disabled'}" title="${tip}">
-            <input type="checkbox" id="wbCheck" ${writable ? '' : 'disabled'} /> Write back to file header (EXIF/IPTC)
-          </label>
-        </div>
+      <h3>Tags</h3>
+      <div class="chips" id="curTags"></div>
+      <div id="recos"></div>
+      <div class="inline-form">
+        <input id="tagInput" placeholder="Add a tag" aria-label="Add a tag" autocomplete="off" />
+        <button class="btn" id="addTagBtn" type="button">Add</button>
+      </div>
+      <div class="muted small">
+        ${writable
+          ? `<label class="check" title="Other photo apps can then see your tags. The picture isn't changed, and an untouched copy of the original is kept with the catalog (this uses extra disk space). Some HDR photos can't be updated.">
+               <input type="checkbox" id="wbCheck" /> Also save tags inside the photo file
+             </label>`
+          : ['jpg', 'jpeg'].includes((detail.format || '').toLowerCase()) ? 'Tags are kept in the app. The photo file can’t be changed right now.'
+            : `Tags are kept in the app. ${esc((detail.format || '').toUpperCase())} files can’t store them inside the file.`}
       </div>`;
     renderChips(detail, host);
     loadRecos(detail, host);
@@ -36,14 +35,32 @@ window.Tagging = (function () {
   function renderChips(detail, host) {
     const c = host.querySelector('#curTags');
     c.innerHTML = '';
-    if (!(detail.tags || []).length) { c.innerHTML = '<span class="muted" style="font-size:12px">No tags yet.</span>'; return; }
+    if (!(detail.tags || []).length) { c.innerHTML = '<span class="muted">No tags yet</span>'; return; }
     for (const t of detail.tags) {
       const chip = document.createElement('span');
-      chip.className = 'tag-chip';
-      chip.innerHTML = `${esc(t.name)}${t.type === 'automatic' ? ' <span class="muted" style="font-size:10px">auto</span>' : ''} <button title="Remove from index">✕</button>`;
-      chip.querySelector('button').onclick = () => remove(detail, host, t.id);
+      chip.className = 'chip';
+      chip.innerHTML = `${esc(t.name)}${t.type === 'automatic' ? ' <small title="Added automatically from the folder name">from folder</small>' : ''}<button type="button" class="chip-x" aria-label="Remove tag ${esc(t.name)}">${icon('close')}</button>`;
+      chip.querySelector('button').onclick = () => remove(detail, host, t);
       c.appendChild(chip);
     }
+  }
+
+  // Plain-language reason for a suggestion, from whichever signals contributed.
+  const REASONS = { spatial: 'taken nearby', temporal: 'from around the same time', folder: 'in the same folder' };
+  function recoReason(r) {
+    const why = (r.reasons || []).map((x) => `${x.count} of ${x.total} photos ${REASONS[x.signal]}`);
+    return why.length ? `Used on ${why.join(', ')}` : '';
+  }
+
+  // The tag is always saved in the app; say so plainly when the file was not updated.
+  function report(done, r) {
+    if (r.writeError) toast(`${done} in the app, but not in the photo file. ${r.writeError.message}`, true);
+    else toast(r.wroteBack ? `${done} and updated the photo file` : done);
+  }
+
+  function wantsFile(host) {
+    const wb = host.querySelector('#wbCheck');
+    return !!(wb && wb.checked);
   }
 
   async function loadRecos(detail, host) {
@@ -53,15 +70,16 @@ window.Tagging = (function () {
     try { data = await API.get(`/api/photos/${detail.id}/recommendations`); } catch (_) { return; }
     if (!data.recommendations || !data.recommendations.length) return;
     const wrap = document.createElement('div');
-    wrap.style.margin = '8px 0';
-    wrap.innerHTML = '<div class="muted" style="font-size:11px;margin-bottom:4px">Recommended (weighted spatial · temporal · folder)</div>';
+    wrap.className = 'suggested';
+    wrap.innerHTML = '<div class="muted small">Suggested</div>';
     const chips = document.createElement('div');
-    chips.className = 'tag-chips';
+    chips.className = 'chips';
     for (const r of data.recommendations) {
-      const c = document.createElement('span');
-      c.className = 'rec-chip';
-      c.textContent = `+ ${r.name}`;
-      c.title = `score ${r.score} — spatial ${r.breakdown.spatial}, temporal ${r.breakdown.temporal}, folder ${r.breakdown.folder}`;
+      const c = document.createElement('button');
+      c.type = 'button';
+      c.className = 'chip add';
+      c.innerHTML = `${icon('plus')}${esc(r.name)}`;
+      c.title = recoReason(r);
       c.onclick = () => add(detail, host, r.name);
       chips.appendChild(c);
     }
@@ -73,26 +91,42 @@ window.Tagging = (function () {
     const input = host.querySelector('#tagInput');
     const name = (explicitName || input.value).trim();
     if (!name) return;
-    const wb = host.querySelector('#wbCheck');
-    const writeback = wb && !wb.disabled && wb.checked;
+    const writeback = wantsFile(host);
     try {
       const r = await API.post(`/api/photos/${detail.id}/tags`, { name, writeback });
       input.value = '';
       detail.tags = r.photo.tags;
       detail.file_size = r.photo.file_size;
-      GalleryApp.toast(r.wroteBack ? `Added "${name}" and wrote to file header` : `Added "${name}" to database index`);
+      report(`Tagged "${r.names.join('", "')}"`, r);
       renderChips(detail, host);
       loadRecos(detail, host);
-    } catch (e) { GalleryApp.toast(e.message, true); }
+      App.loadStats(); // the filter list
+    } catch (e) { toast(e.message, true); }
   }
 
-  async function remove(detail, host, tagId) {
+  async function remove(detail, host, tag) {
+    const writeback = wantsFile(host);
     try {
-      const r = await API.del(`/api/photos/${detail.id}/tags/${tagId}`);
+      const r = await API.del(`/api/photos/${detail.id}/tags/${tag.id}${writeback ? '?writeback=1' : ''}`);
       detail.tags = r.photo.tags;
       renderChips(detail, host);
       loadRecos(detail, host);
-    } catch (e) { GalleryApp.toast(e.message, true); }
+      App.loadStats();
+      if (r.writeError) report(`Removed "${tag.name}"`, r);
+      else toast(`Removed "${tag.name}"`, false, { label: 'Undo', run: () => undoRemove(detail, host, tag, r.wroteBack) });
+    } catch (e) { toast(e.message, true); }
+  }
+
+  // Put back exactly what was removed: same origin (yours or the folder's), and
+  // in the file only if the removal changed the file. The viewer may have moved on to another photo by now, so only refresh the
+  // chips if this photo's panel is still the one showing.
+  async function undoRemove(detail, host, tag, writeback) {
+    try {
+      const r = await API.post(`/api/photos/${detail.id}/tags`, { name: tag.name, source: tag.type, writeback });
+      detail.tags = r.photo.tags;
+      if (host.dataset.photoId === String(detail.id)) { renderChips(detail, host); loadRecos(detail, host); }
+      App.loadStats();
+    } catch (e) { toast(e.message, true); }
   }
 
   return { render };

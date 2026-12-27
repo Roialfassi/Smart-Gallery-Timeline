@@ -1,7 +1,9 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const crypto = require('crypto');
+const { Worker, isMainThread, parentPort, workerData } = require('worker_threads');
 
 /**
  * Metadata-invariant content hashing (plan/architecture.md Section 5).
@@ -130,4 +132,99 @@ function computeContentHash(filePath, format, buffer) {
   return fullFileSha256(filePath);
 }
 
-module.exports = { computeContentHash, fullFileSha256, sha256Buffer };
+/** Full-file SHA-256 without holding the file in memory, for very large files. */
+async function streamSha256(filePath) {
+  const hash = crypto.createHash('sha256');
+  for await (const chunk of fs.createReadStream(filePath, { highWaterMark: 1024 * 1024 })) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+/* ------------------------------- Worker threads ------------------------------- */
+
+/*
+ * SHA-256 costs 10-15 ms of main-thread time for a 5 MB photo, more than anything
+ * else in a scan, and the server can't answer requests meanwhile. The scan hands
+ * each buffer to a worker and gets it back; ownership moves, nothing is copied.
+ */
+const INLINE_BYTES = 256 * 1024; // below this, hashing is quicker than the hand-over
+const POOL_SIZE = Math.max(1, Math.min(4, Math.floor(((os.cpus() || []).length || 2) / 2)));
+const IDLE_MS = 5000;
+
+const pool = []; // { worker, job, timer }
+const queue = []; // { filePath, format, buffer, resolve, reject }
+
+function finish(slot, settle) {
+  const { job } = slot;
+  slot.job = null;
+  if (job) settle(job);
+  runNext(slot);
+}
+
+function dropSlot(slot, err) {
+  const i = pool.indexOf(slot);
+  if (i === -1) return;
+  pool.splice(i, 1);
+  clearTimeout(slot.timer);
+  if (slot.job) slot.job.reject(err || new Error('The hashing worker stopped.'));
+  slot.job = null;
+  if (queue.length) addWorker();
+}
+
+function runNext(slot) {
+  const job = queue.shift();
+  if (!job) {
+    slot.worker.unref();
+    slot.timer = setTimeout(() => { dropSlot(slot); slot.worker.terminate(); }, IDLE_MS);
+    slot.timer.unref();
+    return;
+  }
+  clearTimeout(slot.timer);
+  slot.job = job;
+  slot.worker.ref();
+  const { buffer, format } = job;
+  const whole = buffer.byteOffset === 0 && buffer.byteLength === buffer.buffer.byteLength;
+  slot.worker.postMessage({ format, bytes: buffer }, whole ? [buffer.buffer] : []);
+}
+
+function addWorker() {
+  const slot = { worker: new Worker(__filename, { workerData: { hashing: true } }), job: null, timer: null };
+  pool.push(slot);
+  slot.worker.on('message', ({ hash, bytes, error }) => finish(slot, (job) => {
+    if (error) job.reject(new Error(error));
+    else job.resolve({ hash, buffer: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength) });
+  }));
+  slot.worker.on('error', (err) => dropSlot(slot, err));
+  slot.worker.on('exit', () => dropSlot(slot));
+  runNext(slot);
+}
+
+/**
+ * computeContentHash() off the main thread. The buffer passed in may no longer be
+ * usable afterwards: continue with the returned one, which holds the same bytes.
+ * @returns {Promise<{hash:string, buffer:Buffer}>}
+ */
+function hashBuffer(filePath, format, buffer) {
+  if (buffer.length <= INLINE_BYTES) {
+    return Promise.resolve({ hash: computeContentHash(filePath, format, buffer), buffer });
+  }
+  return new Promise((resolve, reject) => {
+    queue.push({ format, buffer, resolve, reject });
+    const idle = pool.find((s) => !s.job);
+    if (idle) runNext(idle);
+    else if (pool.length < POOL_SIZE) addWorker();
+  });
+}
+
+if (!isMainThread && workerData && workerData.hashing) {
+  parentPort.on('message', ({ format, bytes }) => {
+    try {
+      const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const hash = computeContentHash('', format, buffer);
+      parentPort.postMessage({ hash, bytes }, [bytes.buffer]);
+    } catch (err) {
+      parentPort.postMessage({ error: err.message });
+    }
+  });
+}
+
+module.exports = { computeContentHash, fullFileSha256, sha256Buffer, streamSha256, hashBuffer };
