@@ -7,7 +7,8 @@ const { EventEmitter } = require('events');
 const config = require('../config');
 const pkg = require('../../package.json');
 const runtimePaths = require('../runtime-paths');
-const { getDb } = require('../db/database');
+const { getDb, getMeta } = require('../db/database');
+const security = require('./security');
 const queries = require('./queries');
 const thumbnails = require('../services/thumbnails');
 const { scanDirectory } = require('../services/scanner');
@@ -16,11 +17,14 @@ const segments = require('../services/segments');
 const grouping = require('../services/grouping');
 const clustering = require('../services/clustering');
 const { recommend } = require('../services/recommend');
-const { writeTagsToJpeg } = require('../services/exifwriter');
-const { exportMp4 } = require('../services/exportvideo');
+const tags = require('./tags');
+const { exportMp4, estimateExport, renderPreviewFrame } = require('../services/exportvideo');
 const project = require('../services/project');
+const { findDuplicateGroups } = require('../db/duplicates');
 const importer = require('../services/importer');
 const fsbrowse = require('../services/fsbrowse');
+const { isBrowserNative } = require('../services/imagedecode');
+const { libraryRoutes, copies, imageVersion } = require('./library-routes');
 
 const MIME = {
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png',
@@ -42,14 +46,30 @@ const scanBus = new EventEmitter();
 scanBus.setMaxListeners(50);
 let scanState = { running: false, lastSummary: null, lastEvent: null, path: null, terminal: null };
 
-async function runProgressJob(job, meta = {}) {
-  if (scanState.running) throw new Error('A scan or import is already in progress');
+// Kept out of the state objects, which are sent to clients as JSON.
+let scanJob = null;   // { controller, done } while running
+let exportJob = null;
+
+/** Track a job so it can be cancelled and awaited. `done` never rejects. */
+function trackJob(promise, controller) {
+  return { controller, done: promise.then(() => {}, () => {}) };
+}
+
+function runProgressJob(job, meta = {}) {
+  if (scanState.running) return Promise.reject(new Error('A scan or import is already in progress'));
+  const controller = new AbortController();
+  const promise = progressJob(job, meta, controller.signal);
+  scanJob = trackJob(promise, controller);
+  return promise;
+}
+
+async function progressJob(job, meta, signal) {
   scanState = { running: true, lastSummary: null, lastEvent: null, terminal: null, ...meta };
   try {
     const summary = await job((evt) => {
       scanState.lastEvent = evt;
       scanBus.emit('progress', evt);
-    });
+    }, signal);
     scanState.running = false;
     scanState.lastSummary = summary;
     // Remember the terminal event. A client that attaches to the SSE stream
@@ -61,26 +81,37 @@ async function runProgressJob(job, meta = {}) {
     return summary;
   } catch (e) {
     scanState.running = false;
-    scanState.terminal = { phase: 'fatal', message: e.message };
+    scanState.terminal = {
+      phase: 'fatal', message: e.message, errorCode: e.errorCode,
+      summary: (e.details && e.details.summary) || undefined, // work kept before it stopped
+    };
     scanBus.emit('progress', scanState.terminal);
     throw e;
   }
 }
 
-const runScan = (targetPath) =>
-  runProgressJob((onProgress) => scanDirectory(targetPath, { onProgress }), { path: targetPath });
+const runScan = (targetPath, { confirmMissing = false } = {}) =>
+  runProgressJob((onProgress, signal) => scanDirectory(targetPath, { onProgress, signal, confirmMissing }), { path: targetPath });
 
 /** In-process MP4 export coordinator: one export at a time, progress via SSE. */
 const exportBus = new EventEmitter();
 exportBus.setMaxListeners(50);
-let exportState = { running: false, lastResult: null, lastEvent: null, error: null };
+let exportState = { running: false, lastResult: null, lastEvent: null, error: null, terminal: null };
 
-async function runExport(options) {
-  if (exportState.running) throw new Error('An export is already in progress');
-  exportState = { running: true, lastResult: null, lastEvent: null, error: null };
+function runExport(options) {
+  if (exportState.running) return Promise.reject(new Error('An export is already in progress'));
+  const controller = new AbortController();
+  const promise = exportJobBody(options, controller.signal);
+  exportJob = trackJob(promise, controller);
+  return promise;
+}
+
+async function exportJobBody(options, signal) {
+  exportState = { running: true, lastResult: null, lastEvent: null, error: null, terminal: null };
   try {
     const result = await exportMp4({
       ...options,
+      signal,
       onProgress: (evt) => {
         exportState.lastEvent = evt;
         exportBus.emit('progress', evt);
@@ -88,14 +119,70 @@ async function runExport(options) {
     });
     exportState.running = false;
     exportState.lastResult = result;
-    exportBus.emit('progress', { phase: 'complete', frames: result.frames });
+    // Same late-subscriber snapshot as scans: an export that fails (or
+    // finishes) before the client's stream attaches is still observable.
+    exportState.terminal = { phase: 'complete', ...result };
+    exportBus.emit('progress', exportState.terminal);
     return result;
   } catch (e) {
     exportState.running = false;
     exportState.error = e.message;
-    exportBus.emit('progress', { phase: 'fatal', message: e.message, errorCode: e.errorCode });
+    exportState.terminal = e.errorCode === 'CANCELLED'
+      ? { phase: 'cancelled' }
+      : { phase: 'fatal', message: e.message, errorCode: e.errorCode };
+    exportBus.emit('progress', exportState.terminal);
     throw e;
   }
+}
+
+/** Export state for clients. A video made in one project is not shown in another. */
+function exportSnapshot() {
+  const { lastResult } = exportState;
+  if (!lastResult) return exportState;
+  const rel = path.relative(runtimePaths.paths().cacheDir, lastResult.path);
+  if (!rel.startsWith('..') && !path.isAbsolute(rel)) return exportState;
+  return { running: false, lastResult: null, lastEvent: null, error: null, terminal: null };
+}
+
+/** The export options a client may set; the exporter validates their values. */
+function exportOptions(body) {
+  const out = {};
+  for (const key of ['photoIds', 'filters', 'excludeIds', 'secondsPerPhoto', 'aspect', 'quality',
+    'transition', 'motion', 'background', 'title', 'musicPath']) {
+    if (body && body[key] !== undefined) out[key] = body[key];
+  }
+  return out;
+}
+
+/**
+ * Background jobs read and write the *active* project's catalog. Re-pointing
+ * the catalog mid-job would close the database under them and send their
+ * remaining writes (thumbnails, rollups, tags, export.mp4) into the other
+ * project — so project changes wait until no job is running.
+ */
+function busyJob() {
+  if (scanState.running) return 'a scan or import';
+  if (exportState.running) return 'a video export';
+  if (copies.running()) return 'copying photos';
+  return null;
+}
+
+/**
+ * Stop background work and close the catalog, for a clean exit. Waits a bounded
+ * time: a job stuck on a dead network drive must not keep the app from closing.
+ */
+async function shutdown({ timeoutMs = 5000 } = {}) {
+  const jobs = [];
+  if (scanState.running && scanJob) { scanJob.controller.abort(); jobs.push(scanJob.done); }
+  if (exportState.running && exportJob) { exportJob.controller.abort(); jobs.push(exportJob.done); }
+  if (copies.running()) jobs.push(copies.stop());
+  let timer;
+  const timeout = new Promise((r) => { timer = setTimeout(r, timeoutMs); });
+  await Promise.race([Promise.all(jobs), timeout]);
+  clearTimeout(timer);
+  const { killActive } = require('../services/exportvideo');
+  if (typeof killActive === 'function') { try { await killActive(); } catch (_) { /* already gone */ } }
+  project.closeProject();
 }
 
 /*
@@ -107,8 +194,20 @@ async function runExport(options) {
  */
 const SEND_FILE_OPTS = { dotfiles: 'allow' };
 
+/*
+ * Photo ids start at 1 in every project and a photo's content can change, so an
+ * image is never reused without asking. sendFile's ETag makes that a cheap 304.
+ * The exception is an address naming the current image version (see imageVersion):
+ * that one changes with the content, so scrolling back needs no request at all.
+ */
+const IMAGE_CACHE = 'private, no-cache';
+const cacheFor = (req) => (req.query.v && req.query.v === imageVersion() ? 'private, max-age=604800, immutable' : IMAGE_CACHE);
+
 function createApp() {
   const app = express();
+  app.disable('x-powered-by');
+  // Before anything else, so a refused request never reaches a parser or route.
+  app.use(security.guard({ allowRemote: process.env.SGT_ALLOW_REMOTE === '1' }));
   // Import endpoints POST arbitrarily long arrays of source paths; the 100kb
   // express default 413s a large multi-select, so widen the JSON body cap.
   app.use(express.json({ limit: '5mb' }));
@@ -117,14 +216,34 @@ function createApp() {
   app.use(express.static(pub));
 
   // --- Health ---
-  app.get('/api/health', (req, res) => res.json({ ok: true, version: pkg.version }));
+  app.get('/api/health', (req, res) => res.json({ ok: true, app: 'smart-gallery-timeline', version: pkg.version }));
 
   // --- Projects (no active project required) ---
-  app.get('/api/projects/active', (req, res) => res.json({ project: project.getActive() }));
-  app.get('/api/projects/recent', (req, res) => res.json({ projects: project.listRecent() }));
+  app.get('/api/projects/active', (req, res) => {
+    const active = project.getActive();
+    res.json({ project: active && { ...active, imageVersion: imageVersion() } });
+  });
+
+  // Can the photo folder be read, or is its drive unplugged?
+  app.get('/api/projects/connection', wrap(async (req, res) => res.json({ connected: await project.isConnected() })));
+  app.get('/api/projects/recent', wrap(async (req, res) => {
+    res.json({ projects: await project.listRecentChecked() });
+  }));
+
+  // Forgets the shortcut only; the folder and its photos are left alone.
+  app.post('/api/projects/recent/remove', wrap((req, res) => {
+    res.json({ ok: true, removed: project.removeRecent(req.body && req.body.baseDir) });
+  }));
+
+  // Every route that (re)activates a project must not run while a job is in flight.
+  app.use(['/api/projects/new', '/api/projects/open', '/api/projects/demo', '/api/projects/link', '/api/projects/reconnect'], (req, res, next) => {
+    const busy = busyJob();
+    if (!busy) return next();
+    return err(res, 'WRITE_LOCK_FAILED', 409, `Wait for ${busy} to finish before switching projects.`);
+  });
 
   app.post('/api/projects/new', wrap((req, res) => {
-    const { baseDir, name } = req.body || {};
+    const { baseDir, name, confirmed } = req.body || {};
     if (!baseDir || !String(baseDir).trim()) {
       return err(res, 'INVALID_IMAGE_FORMAT', 400, 'A base folder is required.');
     }
@@ -132,12 +251,36 @@ function createApp() {
       return err(res, 'WRITE_LOCK_FAILED', 409,
         'That folder already contains a Smart Gallery project — open it instead.', { path: baseDir });
     }
+    // A new project indexes its folder straight away, so check risky places first.
+    const warnings = fsbrowse.locationWarnings(baseDir);
+    if (warnings.length && confirmed !== true) {
+      return err(res, 'NEEDS_CONFIRMATION', 409, warnings.map((w) => w.message).join(' '), { warnings });
+    }
     try {
       const active = project.createProject({ baseDir, name });
       res.json({ ok: true, project: active });
     } catch (e) {
       return err(res, e.errorCode || 'INTERNAL_ERROR', 400, e.message, e.details);
     }
+  }));
+
+  // Browse a folder where it is. Nothing is written into it.
+  app.post('/api/projects/link', wrap((req, res) => {
+    const { baseDir, name, confirmed } = req.body || {};
+    if (!baseDir || !String(baseDir).trim()) return err(res, 'VALIDATION_ERROR', 400, 'Choose the folder that holds your photos.');
+    // Choosing a folder that is already a library just opens it.
+    if (project.isProject(baseDir) || project.findLinked(baseDir)) {
+      return res.json({ ok: true, project: project.openProject(baseDir), existing: true });
+    }
+    const warnings = fsbrowse.locationWarnings(baseDir).filter((w) => w.code !== 'INSIDE_PROJECT');
+    if (warnings.length && confirmed !== true) {
+      return err(res, 'NEEDS_CONFIRMATION', 409, warnings.map((w) => w.message).join(' '), { warnings });
+    }
+    res.json({ ok: true, project: project.linkProject({ baseDir, name }), existing: false });
+  }));
+
+  app.post('/api/projects/reconnect', wrap((req, res) => {
+    res.json({ ok: true, project: project.reconnect(req.body && req.body.baseDir) });
   }));
 
   app.post('/api/projects/open', wrap((req, res) => {
@@ -166,12 +309,12 @@ function createApp() {
       return err(res, e.errorCode || 'INTERNAL_ERROR', 400, e.message, e.details);
     }
     const count = getDb().prepare("SELECT COUNT(*) n FROM photos WHERE status='active'").get().n;
-    if (count === 0) {
+    if (count === 0 || getMeta(getDb(), 'import_unfinished')) {
       if (scanState.running) return err(res, 'WRITE_LOCK_FAILED', 409, 'A scan or import is already running');
       const sources = fs.readdirSync(demoSrc)
         .map((d) => path.join(demoSrc, d))
         .filter((p) => { try { return fs.statSync(p).isDirectory(); } catch (_) { return false; } });
-      runProgressJob((onProgress) => importer.importFolders({ sources, onProgress })).catch(() => {});
+      runProgressJob((onProgress, signal) => importer.importFolders({ sources, onProgress, signal })).catch(() => {});
       return res.json({ ok: true, project: active, importing: true });
     }
     res.json({ ok: true, project: active, importing: false });
@@ -188,6 +331,13 @@ function createApp() {
     }
   }));
 
+  app.get('/api/fs/count', wrap(async (req, res) => {
+    if (!req.query.path) return err(res, 'VALIDATION_ERROR', 400, 'Choose a folder first.');
+    const gone = new AbortController();
+    res.on('close', () => gone.abort());
+    res.json(await fsbrowse.countImages(req.query.path, { signal: gone.signal }));
+  }));
+
   app.post('/api/fs/mkdir', wrap((req, res) => {
     const { parent, name } = req.body || {};
     try {
@@ -197,11 +347,31 @@ function createApp() {
     }
   }));
 
+  // --- Stop a running job (always available) ---
+  app.post('/api/scan/cancel', (req, res) => {
+    if (scanState.running && scanJob) scanJob.controller.abort();
+    res.json({ ok: true, cancelling: scanState.running });
+  });
+
+  app.post('/api/export/cancel', (req, res) => {
+    if (exportState.running && exportJob) exportJob.controller.abort();
+    res.json({ ok: true, cancelling: exportState.running });
+  });
+
   // --- Guard: everything below requires an open project ---
   app.use('/api', (req, res, next) => {
     if (project.getActive()) return next();
     return err(res, 'NO_ACTIVE_PROJECT', 409, 'No project is open. Create or open a project first.');
   });
+
+  // Images carry the id of the project they belong to. A window left open on
+  // another project must not be given this one's pictures.
+  app.use(['/api/thumb', '/api/display', '/api/original'], (req, res, next) => {
+    if (!req.query.p || req.query.p === project.getActive().id) return next();
+    return err(res, 'PROJECT_CHANGED', 409, 'Another project is open now. Reload this window.');
+  });
+
+  app.use('/api', libraryRoutes());
 
   // --- Stats ---
   app.get('/api/stats', wrap((req, res) => res.json(queries.stats())));
@@ -228,9 +398,14 @@ function createApp() {
   // --- Thumbnails ---
   app.get('/api/thumb/:id', wrap(async (req, res) => {
     const size = (req.query.size || 'MICRO').toUpperCase();
-    const file = await thumbnails.resolveThumbnail(Number(req.params.id), size);
+    let file = await thumbnails.resolveThumbnail(Number(req.params.id), size);
+    let caching = cacheFor(req);
+    if (!file && size !== 'GRID') { // the original is out of reach: the grid picture will do for now
+      file = await thumbnails.resolveThumbnail(Number(req.params.id), 'GRID');
+      caching = IMAGE_CACHE;
+    }
     if (!file || !fs.existsSync(file)) return err(res, 'PATH_NOT_FOUND', 404, 'Thumbnail unavailable');
-    res.set('Cache-Control', 'public, max-age=86400');
+    res.set('Cache-Control', caching);
     res.type('image/jpeg').sendFile(file, SEND_FILE_OPTS);
   }));
 
@@ -243,8 +418,33 @@ function createApp() {
       return err(res, 'PATH_NOT_FOUND', 404, 'Original file is missing on disk', { path: photo.file_path });
     }
     res.type(MIME['.' + photo.format] || 'application/octet-stream');
-    res.set('Cache-Control', 'public, max-age=86400');
+    res.set('Cache-Control', IMAGE_CACHE);
     res.sendFile(photo.file_path, SEND_FILE_OPTS);
+  }));
+
+  // --- Full-size view: the original when the browser can show it, otherwise
+  // (HEIC/RAW) a 2048px JPEG rendered on first request and cached. ---
+  app.get('/api/display/:id', wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    const photo = getDb().prepare('SELECT file_path, format FROM photos WHERE id = ?').get(id);
+    if (!photo) return err(res, 'PATH_NOT_FOUND', 404, 'Photo not found');
+    if (isBrowserNative(photo.format)) {
+      if (!fs.existsSync(photo.file_path)) {
+        // An unplugged drive: the best saved preview is better than nothing.
+        for (const size of ['LARGE', 'PREVIEW', 'GRID']) {
+          const saved = await thumbnails.resolveThumbnail(id, size);
+          if (saved) return res.set({ 'Cache-Control': IMAGE_CACHE, 'X-Saved-Preview': '1' }).type('image/jpeg').sendFile(saved, SEND_FILE_OPTS);
+        }
+        return err(res, 'PATH_NOT_FOUND', 404, 'Original file is missing on disk', { path: photo.file_path });
+      }
+      res.type(MIME['.' + photo.format] || 'application/octet-stream');
+      res.set('Cache-Control', IMAGE_CACHE);
+      return res.sendFile(photo.file_path, SEND_FILE_OPTS);
+    }
+    const file = await thumbnails.resolveThumbnail(id, 'LARGE');
+    if (!file || !fs.existsSync(file)) return err(res, 'INVALID_IMAGE_FORMAT', 415, 'This photo could not be decoded');
+    res.set('Cache-Control', IMAGE_CACHE);
+    res.type('image/jpeg').sendFile(file, SEND_FILE_OPTS);
   }));
 
   // --- Tag recommendations (weighted spatial/temporal/folder) ---
@@ -252,54 +452,19 @@ function createApp() {
     res.json({ recommendations: recommend(Number(req.params.id)) });
   }));
 
-  // --- Add a tag (optionally writing back to the file header) ---
+  // --- Tags. The catalog save and the optional file save are reported
+  // separately: `writeError` means the tag is saved in the app but not the file. ---
   app.post('/api/photos/:id/tags', wrap((req, res) => {
-    const db = getDb();
     const id = Number(req.params.id);
-    const name = ((req.body && req.body.name) || '').trim().toLowerCase();
-    const writeback = !!(req.body && req.body.writeback);
-    if (!name) return err(res, 'INVALID_IMAGE_FORMAT', 400, 'Tag name is required');
-
-    const photo = db.prepare('SELECT * FROM photos WHERE id = ?').get(id);
-    if (!photo) return err(res, 'PATH_NOT_FOUND', 404, 'Photo not found');
-
-    const canWriteBack = config.formats.WRITEBACK.includes('.' + (photo.format || '').toLowerCase());
-    if (writeback && !canWriteBack) {
-      return err(res, 'INVALID_IMAGE_FORMAT', 400,
-        'Tag write-back to the file header is only supported for JPEG in this build. Tags for PNG, WebP, HEIC and RAW are stored in the database index only.',
-        { format: photo.format });
-    }
-
-    // DB index (always)
-    const addTag = db.transaction(() => {
-      db.prepare("INSERT INTO tags (name, type) VALUES (?, 'manual') ON CONFLICT(name) DO NOTHING").run(name);
-      const tag = db.prepare('SELECT id FROM tags WHERE name = ?').get(name);
-      db.prepare('INSERT OR IGNORE INTO photo_tags (photo_id, tag_id) VALUES (?, ?)').run(id, tag.id);
-      return tag.id;
-    });
-    addTag();
-
-    let wroteBack = false;
-    if (writeback) {
-      const allTags = db.prepare('SELECT t.name FROM tags t JOIN photo_tags pt ON pt.tag_id = t.id WHERE pt.photo_id = ? ORDER BY t.name').all(id).map((r) => r.name);
-      try {
-        const stats = writeTagsToJpeg(photo.file_path, allTags);
-        // Sync DB mtime/size so the scanner does not flag this as an external edit.
-        db.prepare('UPDATE photos SET file_size = ?, mtime = ? WHERE id = ?').run(stats.file_size, stats.mtime, id);
-        wroteBack = true;
-      } catch (e) {
-        return err(res, e.errorCode || 'INTERNAL_ERROR', e.errorCode === 'WRITE_LOCK_FAILED' ? 409 : 400, e.message, e.details);
-      }
-    }
-    res.json({ ok: true, wroteBack, photo: queries.photoDetail(id) });
+    const { name, writeback, source } = req.body || {};
+    const result = tags.addTags(id, String(name || ''), { writeback: writeback === true, source });
+    res.json({ ok: true, ...result, photo: queries.photoDetail(id) });
   }));
 
-  // --- Remove a tag (database index only) ---
   app.delete('/api/photos/:id/tags/:tagId', wrap((req, res) => {
-    const db = getDb();
-    db.prepare('DELETE FROM photo_tags WHERE photo_id = ? AND tag_id = ?')
-      .run(Number(req.params.id), Number(req.params.tagId));
-    res.json({ ok: true, photo: queries.photoDetail(Number(req.params.id)) });
+    const id = Number(req.params.id);
+    const result = tags.removeTag(id, Number(req.params.tagId), { writeback: req.query.writeback === '1' });
+    res.json({ ok: true, ...result, photo: queries.photoDetail(id) });
   }));
 
   // --- Geotagged photos for the map (filter-aware) ---
@@ -308,8 +473,18 @@ function createApp() {
     const { buildFilters } = queries;
     const { where, params } = buildFilters(req.query);
     const rows = db.prepare(
-      `SELECT id, file_name, date_taken, latitude, longitude, country_code, camera_model ` +
-      `FROM photos WHERE ${where} AND latitude IS NOT NULL ORDER BY date_taken ASC`
+      `SELECT id, file_name, date_taken, date_local, latitude, longitude, country_code, camera_model ` +
+      `FROM photos WHERE ${where} AND latitude IS NOT NULL ORDER BY date_taken ASC, id ASC`
+    ).all(params);
+    res.json({ photos: rows });
+  }));
+
+  // --- Every photo in time order (filter-aware), GPS or not — the slideshow ---
+  app.get('/api/sequence', wrap((req, res) => {
+    const { where, params } = queries.buildFilters(req.query);
+    const rows = getDb().prepare(
+      `SELECT id, file_name, folder_name, date_taken, date_local, latitude, longitude, country_code ` +
+      `FROM photos WHERE ${where} ORDER BY date_taken ASC, id ASC`
     ).all(params);
     res.json({ photos: rows });
   }));
@@ -371,6 +546,12 @@ function createApp() {
   // --- Keyword intersection itemsets (Apriori) ---
   app.get('/api/clusters/words', wrap((req, res) => res.json(clustering.wordItemsets(req.query))));
 
+  // --- Exact duplicates (report only; nothing is ever deleted) ---
+  app.get('/api/duplicates', wrap((req, res) => {
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50));
+    res.json(findDuplicateGroups({ limit, cursor: req.query.cursor }));
+  }));
+
   // --- Directories ---
   app.get('/api/directories', wrap((req, res) => {
     const db = getDb();
@@ -385,29 +566,42 @@ function createApp() {
       return err(res, 'PATH_NOT_FOUND', 404, `Project folder does not exist: ${target}`, { path: target });
     }
     if (scanState.running) return err(res, 'WRITE_LOCK_FAILED', 409, 'A scan is already running');
-    runScan(target).catch(() => { /* surfaced via SSE */ });
+    runScan(target, { confirmMissing: !!(req.body && req.body.confirmMissing === true) }).catch(() => { /* surfaced via SSE */ });
     res.json({ started: true, path: target });
   }));
 
   // --- Import: copy folders/files into the project, then scan (shared SSE) ---
+  // A linked folder is browsed as it is; the app never puts files into it.
+  app.use('/api/import', (req, res, next) => {
+    if (!project.getActive().linked) return next();
+    return err(res, 'LINKED_LIBRARY', 409, 'This library shows a folder without changing it. Add photos to the folder yourself, then refresh.');
+  });
+
   app.post('/api/import/folders', wrap((req, res) => {
     const sources = (req.body && req.body.sources) || [];
     if (!Array.isArray(sources) || sources.length === 0) {
       return err(res, 'INVALID_IMAGE_FORMAT', 400, 'Provide one or more source folders.');
     }
     if (scanState.running) return err(res, 'WRITE_LOCK_FAILED', 409, 'A scan or import is already running');
-    runProgressJob((onProgress) => importer.importFolders({ sources, onProgress })).catch(() => {});
+    runProgressJob((onProgress, signal) => importer.importFolders({ sources, onProgress, signal })).catch(() => {});
     res.json({ started: true, sources });
+  }));
+
+  app.post('/api/import/estimate', wrap(async (req, res) => {
+    const { sources, files } = req.body || {};
+    const gone = new AbortController();
+    res.on('close', () => gone.abort());
+    res.json(await importer.estimate({ sources, files, signal: gone.signal }));
   }));
 
   app.post('/api/import/files', wrap((req, res) => {
     const files = (req.body && req.body.files) || [];
-    const subdir = (req.body && req.body.subdir) || 'Imported';
+    const subdir = (req.body && req.body.subdir) || undefined;
     if (!Array.isArray(files) || files.length === 0) {
       return err(res, 'INVALID_IMAGE_FORMAT', 400, 'Provide one or more image files.');
     }
     if (scanState.running) return err(res, 'WRITE_LOCK_FAILED', 409, 'A scan or import is already running');
-    runProgressJob((onProgress) => importer.importFiles({ files, subdir, onProgress })).catch(() => {});
+    runProgressJob((onProgress, signal) => importer.importFiles({ files, subdir, onProgress, signal })).catch(() => {});
     res.json({ started: true, count: files.length });
   }));
 
@@ -436,16 +630,24 @@ function createApp() {
   });
 
   // --- MP4 export (Phase 4) ---
-  app.post('/api/export/mp4', wrap(async (req, res) => {
-    if (exportState.running) return err(res, 'WRITE_LOCK_FAILED', 409, 'An export is already running');
-    const body = req.body || {};
-    const secondsPerPhoto = Math.min(10, Math.max(0.5, Number(body.secondsPerPhoto) || 2.5));
-    const filters = body.filters || {};
-    runExport({ filters, secondsPerPhoto }).catch(() => { /* surfaced via SSE */ });
-    res.json({ started: true });
+  app.post('/api/export/mp4', wrap((req, res) => {
+    if (exportState.running) return err(res, 'BUSY', 409, 'A video is already being made.');
+    const options = exportOptions(req.body);
+    const estimate = estimateExport(options); // rejects bad options before starting
+    runExport(options).catch(() => { /* surfaced via SSE */ });
+    res.json({ started: true, estimate });
   }));
 
-  app.get('/api/export/status', (req, res) => res.json(exportState));
+  // POST because a hand-picked selection can hold thousands of ids.
+  app.post('/api/export/estimate', wrap((req, res) => res.json(estimateExport(exportOptions(req.body)))));
+
+  app.post('/api/export/preview', wrap(async (req, res) => {
+    const { frame = 0 } = req.body || {};
+    const image = await renderPreviewFrame(exportOptions(req.body), frame);
+    res.set('Cache-Control', 'no-store').type('image/jpeg').send(image);
+  }));
+
+  app.get('/api/export/status', (req, res) => res.json(exportSnapshot()));
 
   app.get('/api/export/stream', (req, res) => {
     res.set({
@@ -454,7 +656,7 @@ function createApp() {
       Connection: 'keep-alive',
     });
     res.flushHeaders();
-    res.write(`data: ${JSON.stringify({ phase: 'connected', exportState })}\n\n`);
+    res.write(`data: ${JSON.stringify({ phase: 'connected', exportState: exportSnapshot() })}\n\n`);
     const onProgress = (evt) => res.write(`data: ${JSON.stringify(evt)}\n\n`);
     exportBus.on('progress', onProgress);
     const keepAlive = setInterval(() => res.write(': ping\n\n'), 15000);
@@ -465,11 +667,15 @@ function createApp() {
   });
 
   app.get('/api/export/download', (req, res) => {
-    const file = path.join(runtimePaths.paths().cacheDir, 'export.mp4');
-    if (!fs.existsSync(file)) return err(res, 'PATH_NOT_FOUND', 404, 'No export available yet');
-    res.set('Content-Disposition', 'attachment; filename="journey.mp4"');
-    res.type('video/mp4').sendFile(file, SEND_FILE_OPTS);
+    const { lastResult } = exportSnapshot();
+    if (!lastResult || !fs.existsSync(lastResult.path)) {
+      return err(res, 'PATH_NOT_FOUND', 404, 'There is no finished video to download.');
+    }
+    if (req.query.inline !== '1') res.attachment(lastResult.fileName); // encodes non-English names
+    res.type('video/mp4').sendFile(lastResult.path, SEND_FILE_OPTS);
   });
+
+  app.use('/api', (req, res) => err(res, 'NOT_FOUND', 404, 'Unknown request.', { path: req.path }));
 
   // SPA fallback. Written as plain middleware rather than a `'*'` route because
   // Express 5's path-to-regexp rejects a bare `*` wildcard.
@@ -480,11 +686,17 @@ function createApp() {
   });
 
   // Structured error handler
-  app.use((e, req, res, _next) => {
+  app.use((e, req, res, next) => {
+    if (res.headersSent) return next(e);
+    if (e.type === 'entity.parse.failed') return err(res, 'VALIDATION_ERROR', 400, 'The request could not be read.');
+    if (e.type === 'entity.too.large') return err(res, 'VALIDATION_ERROR', 413, 'Too many items in one request.');
+    if (e.errorCode && e.status) return err(res, e.errorCode, e.status, e.message, e.details);
+    if (['VALIDATION_ERROR', 'ALREADY_A_PROJECT', 'DIFFERENT_FOLDER'].includes(e.errorCode)) return err(res, e.errorCode, 400, e.message, e.details);
+    if (e.errorCode === 'PATH_NOT_FOUND') return err(res, e.errorCode, 404, e.message, e.details);
     err(res, 'INTERNAL_ERROR', 500, e.message || 'Unexpected error');
   });
 
   return app;
 }
 
-module.exports = { createApp, runScan, runProgressJob, scanBus, runExport, exportBus };
+module.exports = { createApp, runScan, runProgressJob, scanBus, runExport, exportBus, busyJob, shutdown };

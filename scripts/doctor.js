@@ -9,6 +9,8 @@
  */
 
 const fs = require('fs');
+const http = require('http');
+const net = require('net');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
@@ -124,6 +126,15 @@ if (ffmpeg) {
         'or install ffmpeg yourself and put it on your PATH.']);
 }
 
+// --- Optional: HEIC decoder (iPhone photos) -----------------------------------
+const heic = depVersion('heic-decode');
+if (heic && loads('heic-decode').ok) {
+  report(PASS, 'heic-decode', heic);
+} else {
+  report(WARN, 'heic-decode', (heic ? 'does not load' : 'not installed') + ' — HEIC photos may have no thumbnails');
+  hint('Optional. To enable it: npm install heic-decode');
+}
+
 // --- Optional: Electron (desktop build only) ---------------------------------
 const electron = depVersion('electron');
 if (electron) report(PASS, 'electron', electron + ' (desktop build available)');
@@ -135,12 +146,71 @@ const demoCount = fs.existsSync(demo) ? fs.readdirSync(demo).length : 0;
 if (demoCount > 0) report(PASS, 'demo library', demoCount + ' entries');
 else report(WARN, 'demo library', 'not generated yet — run `npm run seed`');
 
-// --- Verdict ------------------------------------------------------------------
-console.log('');
-if (failed > 0) {
-  console.log(`${failed} problem(s) found. Fix the FAIL lines above, then re-run \`npm run doctor\`.\n`);
-  process.exit(1);
+// --- Writable data folder -----------------------------------------------------
+const config = require(path.join(ROOT, 'src', 'config'));
+function checkCacheDir() {
+  // Not created yet is normal, so test the nearest folder that exists.
+  let dir = config.paths.cacheDir;
+  while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
+  const probe = path.join(dir, '.sgt-doctor-' + process.pid);
+  try {
+    fs.writeFileSync(probe, '', { flag: 'wx' }); // really write: Windows permission flags are unreliable
+    fs.unlinkSync(probe);
+    report(PASS, 'data folder', config.paths.cacheDir);
+  } catch (e) {
+    report(FAIL, 'data folder', 'cannot write to ' + dir + ' (' + e.code + ')');
+    hint('Allow writing to that folder, or set SGT_CACHE_DIR to one you can write to.');
+  }
 }
-console.log(warned > 0
-  ? `Ready to run (${warned} optional feature(s) unavailable). Start with:  npm start\n`
-  : 'Everything checks out. Start with:  npm start\n');
+
+// --- Port for `npm start` -------------------------------------------------------
+const { HOST, PORT } = config.server;
+
+function portError() {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.once('error', (e) => resolve(e.code));
+    server.listen(PORT, HOST, () => server.close(() => resolve(null)));
+  });
+}
+
+function isThisApp() {
+  return new Promise((resolve) => {
+    const req = http.get({ host: HOST, port: PORT, path: '/api/health', timeout: 2000 }, (res) => {
+      let body = '';
+      res.on('data', (c) => { if (body.length < 4096) body += c; });
+      res.on('end', () => { try { resolve(JSON.parse(body).ok === true); } catch (_) { resolve(false); } });
+      res.on('error', () => resolve(false));
+    });
+    req.on('timeout', () => req.destroy());
+    req.on('error', () => resolve(false));
+  });
+}
+
+async function checkPort() {
+  const code = await portError();
+  if (!code) {
+    report(PASS, 'port ' + PORT, 'free');
+  } else if (code === 'EADDRINUSE' && await isThisApp()) {
+    report(PASS, 'port ' + PORT, `the app is already running at http://${HOST}:${PORT}`);
+  } else {
+    report(WARN, 'port ' + PORT, code === 'EADDRINUSE' ? 'used by another program' : 'not available (' + code + ')');
+    hint('Only affects `npm start`. Close the other program, or set the PORT environment variable.');
+  }
+}
+
+// --- Verdict ------------------------------------------------------------------
+function verdict() {
+  console.log('');
+  if (failed > 0) {
+    console.log(`${failed} problem(s) found. Fix the FAIL lines above, then re-run \`npm run doctor\`.\n`);
+    process.exitCode = 1;
+    return;
+  }
+  console.log(warned > 0
+    ? `Ready to run (${warned} warning(s) above). Start with:  npm start\n`
+    : 'Everything checks out. Start with:  npm start\n');
+}
+
+checkCacheDir();
+checkPort().then(verdict);

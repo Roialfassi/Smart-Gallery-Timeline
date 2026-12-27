@@ -5,6 +5,7 @@ const config = require('../config');
 const runtimePaths = require('../runtime-paths');
 const { haversine } = require('./spatial');
 const { buildFilters } = require('../api/queries');
+const { catalogSignature } = require('./signature');
 
 /**
  * Moments segmentation — the heuristic behind the "Moments" timeline view.
@@ -29,7 +30,7 @@ const { buildFilters } = require('../api/queries');
  */
 
 const PHOTO_COLS =
-  'id, file_name, folder_name, date_taken, tz_offset, country_code, ' +
+  'id, file_name, folder_name, date_taken, date_local, date_source, tz_offset, country_code, ' +
   'latitude, longitude, camera_make, camera_model, width, height, format, writable';
 
 const DAY_MS = 24 * 3600 * 1000;
@@ -65,14 +66,15 @@ function homeCentroid(rows, home) {
   return n ? { lat: sLat / n, lon: sLon / n } : null;
 }
 
-/** Monday (UTC) of the week containing `iso`, as a YYYY-MM-DD key. */
-function weekStart(iso) {
-  const d = new Date(iso);
+/** Monday of the week containing a local date, as a YYYY-MM-DD key. */
+function weekStart(local) {
+  const d = new Date(`${local.slice(0, 10)}T00:00:00Z`);
   const dow = (d.getUTCDay() + 6) % 7; // Mon = 0
   const m = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - dow));
   return m.toISOString().slice(0, 10);
 }
-const monthKey = (iso) => iso.slice(0, 7);
+const monthKey = (local) => local.slice(0, 7);
+const localOf = (p) => p.date_local || p.date_taken;
 
 function uniqueCountries(photos) {
   const seen = new Set();
@@ -178,17 +180,6 @@ function makePeriod(periodKind, key, photos) {
  * is identical anyway. */
 let cache = { key: null, value: null };
 
-function catalogSignature(db) {
-  const r = db.prepare(`
-    SELECT
-      (SELECT COUNT(*)               FROM photos WHERE status='active' AND date_taken IS NOT NULL) n,
-      (SELECT COALESCE(MAX(id),0)    FROM photos) mid,
-      (SELECT COALESCE(MAX(mtime),0) FROM photos WHERE status='active') mm,
-      (SELECT COUNT(*) FROM photo_tags)     nt,
-      (SELECT COUNT(*) FROM photo_clusters) nc
-  `).get();
-  return `${r.n}:${r.mid}:${r.mm}:${r.nt}:${r.nc}`;
-}
 
 function cacheKey(q) {
   const a = runtimePaths.getActive();
@@ -198,6 +189,7 @@ function cacheKey(q) {
     country: q.country ?? null, year: q.year ?? null, month: q.month ?? null,
     day: q.day ?? null, camera: q.camera ?? null, cluster: q.cluster ?? null,
     tag: q.tag ?? null, tagsAll: q.tagsAll ?? null, search: q.search ?? null,
+    q: q.q ?? null, favorite: q.favorite ?? null, album: q.album ?? null, city: q.city ?? null,
   };
   return proj + '|' + JSON.stringify(f);
 }
@@ -276,7 +268,7 @@ function computeSegments(q, db) {
   // photos splits into weeks, otherwise it stays a single month bucket.
   const months = new Map();
   for (const p of everyday) {
-    const k = monthKey(p.date_taken);
+    const k = monthKey(localOf(p));
     if (!months.has(k)) months.set(k, []);
     months.get(k).push(p);
   }
@@ -284,7 +276,7 @@ function computeSegments(q, db) {
     if (mphotos.length >= cfg.PERIOD_WEEKLY_MIN_PHOTOS) {
       const weeks = new Map();
       for (const p of mphotos) {
-        const wk = weekStart(p.date_taken);
+        const wk = weekStart(localOf(p));
         if (!weeks.has(wk)) weeks.set(wk, []);
         weeks.get(wk).push(p);
       }
@@ -314,4 +306,4 @@ function segmentPhotos(q, id) {
   return seg ? seg.photos : null;
 }
 
-module.exports = { buildSegments, listSegments, segmentPhotos, _resetCache };
+module.exports = { buildSegments, listSegments, segmentPhotos, catalogSignature, _resetCache };

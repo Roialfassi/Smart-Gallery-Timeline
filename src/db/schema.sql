@@ -1,5 +1,9 @@
--- Smart Gallery Timeline schema. Mirrors plan/architecture.md Section 3.
--- All tables are created IF NOT EXISTS so this doubles as an idempotent migration.
+-- Smart Gallery Timeline schema, version 1 (the baseline). Mirrors
+-- plan/architecture.md Section 3.
+--
+-- FROZEN: do not edit. Every catalog, new or old, starts here and is then brought
+-- up to date by the numbered steps in migrations.js. Add a step there instead;
+-- that is also where the version 2 tables and columns are defined.
 
 CREATE TABLE IF NOT EXISTS directories (
   id              INTEGER PRIMARY KEY,
@@ -21,6 +25,7 @@ CREATE TABLE IF NOT EXISTS photos (
   writable      INTEGER NOT NULL DEFAULT 0,           -- 1 if EXIF write-back is supported
   date_taken    TEXT,                                 -- UTC normalized ISO timestamp
   tz_offset     TEXT,                                 -- e.g. '+02:00'
+  date_source   TEXT,                                 -- 'exif' | 'filename' | 'file' (NULL = exif, pre-migration rows)
   country_code  TEXT,                                 -- ISO 2-letter, resolved offline at scan
   latitude      REAL,
   longitude     REAL,
@@ -42,6 +47,7 @@ CREATE TABLE IF NOT EXISTS tags (
 CREATE TABLE IF NOT EXISTS photo_tags (
   photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
   tag_id   INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+  source   TEXT NOT NULL DEFAULT 'manual',          -- 'manual' | 'automatic' (per link; folder regeneration only touches 'automatic')
   PRIMARY KEY (photo_id, tag_id)
 );
 

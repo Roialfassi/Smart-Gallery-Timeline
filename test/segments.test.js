@@ -36,7 +36,7 @@ before(() => {
   for (let h = 8; h <= 18; h += 2) add(`2024-06-15T${String(h).padStart(2, '0')}:00:00.000Z`, 41.8902, 12.4922, 'IT');
 });
 
-after(() => { closeDb(); });
+after(() => { closeDb(); fs.rmSync(TMP, { recursive: true, force: true }); });
 
 test('detects the home country as the most common', () => {
   segments._resetCache();

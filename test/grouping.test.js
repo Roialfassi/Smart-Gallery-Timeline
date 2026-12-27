@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 const { resolveScale, segmentByScale } = require('../src/services/grouping');
-const { dateRangeLabel, placeName } = require('../src/services/naming');
+const { dateRangeLabel, placeName, place } = require('../src/services/naming');
 const config = require('../src/config');
 
 const HOUR = 3600e3;
@@ -112,4 +112,11 @@ test('placeName: leads with the place, qualified by the country', () => {
   assert.strictEqual(placeName(photos), 'Tokyo, Japan');
   assert.strictEqual(placeName([{ folder_name: '', country_code: 'FR' }]), 'France');
   assert.strictEqual(placeName([{ folder_name: '', country_code: null }]), 'Area');
+});
+
+test('place: share is how much of the set the folder keyword covers', () => {
+  const tokyo = { folder_name: 'Tokyo Japan Adventure 2025', country_code: 'JP' };
+  const misc = { folder_name: 'Camera Roll', country_code: 'JP' };
+  assert.deepStrictEqual(place([tokyo, tokyo, tokyo, misc]), { name: 'Tokyo, Japan', share: 0.75 });
+  assert.deepStrictEqual(place([{ folder_name: '', country_code: 'FR' }]), { name: 'France', share: 0 });
 });

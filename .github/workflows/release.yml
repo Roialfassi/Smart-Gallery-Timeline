@@ -1,64 +1,62 @@
 name: Release
 
-# Build the Windows installer and publish it to GitHub Releases.
+# Test, build and publish the Windows installer.
 #
-# Two ways to trigger:
-#   1. Push a version tag  ->  builds AND publishes a Release with the installer attached.
-#        git tag v0.2.0 && git push origin v0.2.0
-#   2. Run manually from the Actions tab (workflow_dispatch)  ->  builds the installer and
-#        uploads it as a downloadable build artifact only (no Release is created).
+#   1. Set "version" in package.json (npm version <x> --no-git-tag-version), commit it.
+#   2. Push a tag for that version:  git tag v0.2.0 && git push origin v0.2.0
+#      A tag that does not match package.json is refused.
+#      A tag such as v0.3.0-beta.1 is published as a pre-release, which stable users
+#      are not offered.
 #
-# Keep package.json's "version" in sync with the tag you push; the tag is the source of
-# truth here and is written into package.json before the build so the installer is named
-# to match.
+# Running it by hand from the Actions tab tests and builds, but publishes nothing.
+#
+# Signing: with the secret UPDATE_SIGNING_KEY in the "release" environment, installers
+# are signed and the app can update itself. Without it that step is skipped, and users
+# are sent to the download page. Setup is described in electron/update-keys.js.
 
 on:
   push:
     tags:
       - 'v*'
   workflow_dispatch:
-    inputs:
-      version:
-        description: 'Version to build (e.g. 0.2.0). Defaults to package.json.'
-        required: false
 
 permissions:
-  contents: write
+  contents: read
+
+# Actions are pinned to the commits their v4 tags pointed to on 2026-12-26.
 
 jobs:
-  windows-installer:
+  build:
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
           cache: npm
 
-      - name: Resolve version
-        id: ver
+      - name: Check that the tag matches package.json
+        id: version
         shell: bash
         run: |
-          if [ "${{ github.event_name }}" = "push" ]; then
-            v="${GITHUB_REF_NAME#v}"
-          elif [ -n "${{ github.event.inputs.version }}" ]; then
-            v="${{ github.event.inputs.version }}"
-          else
-            v="$(node -p "require('./package.json').version")"
+          version="$(node -p "require('./package.json').version")"
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in package.json."
+            exit 1
           fi
-          echo "version=$v" >> "$GITHUB_OUTPUT"
-          echo "Building version $v"
-
-      - name: Sync package.json version
-        shell: bash
-        run: npm version "${{ steps.ver.outputs.version }}" --no-git-tag-version --allow-same-version
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Install dependencies
         run: npm ci
 
+      # Before the tests, so the installer safety tests run too.
       - name: Install NSIS
         shell: bash
         run: |
@@ -68,20 +66,79 @@ jobs:
       - name: Seed demo library
         run: npm run seed
 
+      - name: Check the environment
+        run: npm run doctor
+
+      - name: Test
+        run: npm test
+
       - name: Build installer
         run: npm run dist
 
+      # Catches a build whose native modules do not load in Electron.
+      - name: Start the packaged app once
+        shell: pwsh
+        run: |
+          $exe = "dist-installer\win-unpacked\Smart Gallery Timeline.exe"
+          $p = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'The app did not finish its smoke test in 2 minutes.' }
+          if ($p.ExitCode -ne 0) {
+            Get-ChildItem "$env:TEMP\sgt-smoke-*\logs\*.log" | Get-Content
+            throw "Smoke test failed with exit code $($p.ExitCode)."
+          }
+
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: smart-gallery-timeline-windows-${{ steps.ver.outputs.version }}
-          path: dist-installer/*.exe
+          name: installer
+          path: dist-installer/Smart Gallery Timeline Setup ${{ steps.version.outputs.version }}.exe
           if-no-files-found: error
 
-      - name: Publish release
-        if: github.event_name == 'push'
-        uses: softprops/action-gh-release@v2
+  # Separate, so that only this short job can write to the repository or read the key.
+  publish:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          files: dist-installer/Smart Gallery Timeline Setup *.exe
-          generate_release_notes: true
-          fail_on_unmatched_files: true
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Download the installer
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: installer
+          path: release
+
+      # GitHub turns spaces in file names into dots. Doing it here keeps the names in
+      # SHA256SUMS and of the .sig file the same as the ones users download.
+      - name: Use the published file name
+        run: mv "release/Smart Gallery Timeline Setup $VERSION.exe" "release/Smart.Gallery.Timeline.Setup.$VERSION.exe"
+
+      - name: Sign (skipped without a key)
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: node build/sign-release.js sign "release/Smart.Gallery.Timeline.Setup.$VERSION.exe" "$VERSION"
+
+      - name: Write checksums
+        working-directory: release
+        run: sha256sum *.exe | tee SHA256SUMS
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=(--generate-notes --verify-tag)
+          if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" "${flags[@]}"

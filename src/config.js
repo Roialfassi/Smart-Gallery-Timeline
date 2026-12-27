@@ -49,22 +49,45 @@ const config = {
   },
 
   scanning: {
-    THUMBNAIL_MICRO_WIDTH_PX: 150,
-    THUMBNAIL_PREVIEW_WIDTH_PX: 800,
-    THUMBNAIL_MICRO_QUALITY: 75,
-    THUMBNAIL_PREVIEW_QUALITY: 80,
-    DUPLICATE_STRATEGY: 'index_all_reference_hash',
-    IGNORE_EXTENSIONS: ['.tmp', '.lock', '.bak'],
+    // Thumbnail tiers fit inside a square of this size. GRID is made during the
+    // scan and never evicted; the other two are made the first time they are needed.
+    THUMBNAIL_GRID_PX: 400,
+    THUMBNAIL_GRID_QUALITY: 75,
+    THUMBNAIL_PREVIEW_PX: 1600,
+    THUMBNAIL_PREVIEW_QUALITY: 82,
+    THUMBNAIL_LARGE_PX: 2048,
+    THUMBNAIL_LARGE_QUALITY: 85,
+    THUMBNAIL_ON_DEMAND_CONCURRENCY: 3,
+    THUMBNAIL_ON_DEMAND_MAX_QUEUE: 1000,
+    IGNORE_EXTENSIONS: ['.tmp', '.lock', '.bak', '.part'],
     // How many photos the ingest pipeline hashes/decodes/thumbnails in parallel.
     // DB writes stay serialized; this only fans out the file I/O + sharp/exifr
     // work onto the libuv threadpool. Clamped to [2, 8] around the core count so
     // a laptop doesn't thrash and a big box still saturates.
     SCAN_CONCURRENCY: Math.max(2, Math.min(8, (os.cpus() || []).length || 4)),
+    // Each batch is committed in one transaction. It ends at whichever limit is
+    // reached first, so slow files still show up in the timeline regularly.
+    SCAN_BATCH_FILES: 200,
+    SCAN_BATCH_MS: 3000,
+    // Ceiling on file bytes held in memory at once across all lanes.
+    SCAN_MAX_BYTES_IN_FLIGHT: 384 * 1024 * 1024,
+    // Files above this are streamed instead of being read into memory.
+    SCAN_MAX_BUFFERED_FILE_BYTES: 256 * 1024 * 1024,
+    // If more than this share of the library (and at least this many photos) seems
+    // to have vanished, the folder is assumed to be unreachable and nothing is hidden.
+    MASS_MISSING_MIN_PHOTOS: 50,
+    MASS_MISSING_RATIO: 0.5,
+    // A folder that still exists but is now completely empty looks like a drive
+    // that is not mounted. From this many photos on, they are kept.
+    EMPTY_FOLDER_MIN_PHOTOS: 10,
   },
 
   tagging: {
     MIN_SUPPORT_TAG_INTERSECTION: 0.05,
-    STOPWORDS: ['dcim', 'canon', 'apple', 'camera', 'photo', 'image', 'dsc', 'img'],
+    STOPWORDS: [
+      'dcim', 'canon', 'apple', 'camera', 'photo', 'image', 'dsc', 'img',
+      'import', 'imported', 'imports', 'export', 'exported', 'exports',
+    ],
     RECOMMENDATION_THRESHOLD: 0.15,
     TEMPORAL_WINDOW_HOURS: 12,
     WEIGHT_SPATIAL: 0.5,
@@ -98,7 +121,7 @@ const config = {
   },
 
   cache: {
-    THUMBNAIL_MAX_BYTES: 1024 * 1024 * 1024, // 1GB
+    THUMBNAIL_MAX_BYTES: 1024 * 1024 * 1024, // 1GB for PREVIEW + LARGE; GRID is not counted
     TILE_MAX_BYTES: 500 * 1024 * 1024, // 500MB
   },
 

@@ -39,25 +39,69 @@ class SpatialIndex {
     b.push(p);
   }
 
-  /** All indexed points within `radM` metres of (lat, lon), inclusive. */
-  within(lat, lon, radM) {
-    const dLat = radM / 111320;
-    const cosLat = Math.cos(toRad(lat));
-    const dLon = radM / (111320 * (Math.abs(cosLat) < 1e-6 ? 1e-6 : cosLat));
-    const ciMin = Math.floor((lat - dLat) / this.cell);
-    const ciMax = Math.floor((lat + dLat) / this.cell);
-    const cjMin = Math.floor((lon - dLon) / this.cell);
-    const cjMax = Math.floor((lon + dLon) / this.cell);
-    const out = [];
+  /** Visit the buckets that can hold points within `radM` of (lat, lon). */
+  _near(lat, lon, radM, visit) {
+    const { cell } = this;
+    const dLat = radM / 111000;
+    const ciMin = Math.floor((lat - dLat) / cell);
+    const ciMax = Math.floor((lat + dLat) / cell);
+    // A parallel is shortest at the box edge nearest a pole.
+    const cosLat = Math.cos(toRad(Math.min(90, Math.abs(lat) + dLat)));
+    const dLon = cosLat > 1e-9 ? dLat / cosLat : 180;
+    // Longitude wraps: a search beside 180 continues at -180.
+    const spans = dLon >= 180 ? [[-180, 180]] : [[lon - dLon, lon + dLon]];
+    if (dLon < 180 && lon - dLon < -180) spans.push([lon - dLon + 360, 180]);
+    if (dLon < 180 && lon + dLon > 180) spans.push([-180, lon + dLon - 360]);
+
+    const cols = spans.map(([w, e]) => [Math.floor(w / cell), Math.floor(e / cell)]);
+    const wanted = (ciMax - ciMin + 1) * cols.reduce((a, [w, e]) => a + e - w + 1, 0);
+    if (wanted > this.buckets.size) { // near a pole, or a huge radius: fewer buckets than cells
+      for (const b of this.buckets.values()) if (visit(b) === false) return;
+      return;
+    }
+    const seen = cols.length > 1 ? new Set() : null;
     for (let ci = ciMin; ci <= ciMax; ci++) {
-      for (let cj = cjMin; cj <= cjMax; cj++) {
-        const b = this.buckets.get(this._key(ci, cj));
-        if (!b) continue;
-        for (const p of b) {
-          if (haversine(lat, lon, p.lat, p.lon) <= radM) out.push(p);
+      for (const [w, e] of cols) {
+        for (let cj = w; cj <= e; cj++) {
+          const k = this._key(ci, cj);
+          if (seen) { if (seen.has(k)) continue; seen.add(k); }
+          const b = this.buckets.get(k);
+          if (b && visit(b) === false) return;
         }
       }
     }
+  }
+
+  /** All indexed points within `radM` metres of (lat, lon), inclusive. */
+  within(lat, lon, radM) {
+    const out = [];
+    this._near(lat, lon, radM, (b) => {
+      for (const p of b) if (haversine(lat, lon, p.lat, p.lon) <= radM) out.push(p);
+    });
+    return out;
+  }
+
+  /** Whether at least `n` indexed points lie within `radM`; stops at the nth. */
+  hasAtLeast(n, lat, lon, radM) {
+    let c = 0;
+    this._near(lat, lon, radM, (b) => {
+      for (const p of b) if (haversine(lat, lon, p.lat, p.lon) <= radM && ++c >= n) return false;
+      return true;
+    });
+    return c >= n;
+  }
+
+  /** Remove and return every point within `radM`. */
+  takeWithin(lat, lon, radM) {
+    const out = [];
+    this._near(lat, lon, radM, (b) => {
+      let kept = 0;
+      for (const p of b) {
+        if (haversine(lat, lon, p.lat, p.lon) <= radM) out.push(p);
+        else b[kept++] = p;
+      }
+      b.length = kept;
+    });
     return out;
   }
 
@@ -65,54 +109,52 @@ class SpatialIndex {
 }
 
 /**
- * DBSCAN over geographic points using the SpatialIndex for region queries.
+ * DBSCAN over geographic points.
+ *
+ * Points leave the `free` index as soon as they join a cluster, so each is claimed
+ * once and a dense spot (thousands of photos at home) costs one pass, not one
+ * neighbourhood list per photo.
  * @param {Array<{id,lat,lon}>} points
  * @param {number} epsMeters neighbourhood radius
  * @param {number} minPts minimum neighbourhood size (incl. the point itself)
  * @returns {Array<Array<point>>} clusters (noise points omitted)
  */
 function dbscan(points, epsMeters, minPts = 2) {
-  const index = new SpatialIndex(Math.max(0.05, epsMeters / 111320));
-  for (const p of points) index.insert(p);
+  const cell = Math.max(1e-4, epsMeters / 111320);
+  const all = new SpatialIndex(cell);
+  const free = new SpatialIndex(cell);
+  for (const p of points) { all.insert(p); free.insert(p); }
+  const isCore = (p) => all.hasAtLeast(minPts, p.lat, p.lon, epsMeters);
 
-  const visited = new Set();
-  const assigned = new Set();
+  const claimed = new Set(); // point objects
   const clusters = [];
-
   for (const p of points) {
-    if (visited.has(p.id)) continue;
-    visited.add(p.id);
-    const neighbours = index.within(p.lat, p.lon, epsMeters);
-    if (neighbours.length < minPts) continue; // noise (may be claimed as border later)
-
-    const cluster = [];
-    clusters.push(cluster);
-    assigned.add(p.id);
-    cluster.push(p);
-
-    const queue = neighbours.filter((q) => q.id !== p.id);
-    while (queue.length) {
-      const q = queue.shift();
-      if (!visited.has(q.id)) {
-        visited.add(q.id);
-        const qn = index.within(q.lat, q.lon, epsMeters);
-        if (qn.length >= minPts) {
-          for (const x of qn) if (!assigned.has(x.id)) queue.push(x);
-        }
-      }
-      if (!assigned.has(q.id)) {
-        assigned.add(q.id);
-        cluster.push(q);
+    if (claimed.has(p) || !isCore(p)) continue;
+    const cluster = [p]; // doubles as the queue: every member is expanded once
+    claimed.add(p);
+    for (let k = 0; k < cluster.length; k++) {
+      const q = cluster[k];
+      if (k && !isCore(q)) continue; // border point: belongs here, but doesn't spread
+      for (const x of free.takeWithin(q.lat, q.lon, epsMeters)) {
+        if (claimed.has(x)) continue;
+        claimed.add(x);
+        cluster.push(x);
       }
     }
+    clusters.push(cluster);
   }
   return clusters;
 }
 
-function centroid(points) {
-  let la = 0, lo = 0;
-  for (const p of points) { la += p.lat; lo += p.lon; }
-  return { lat: la / points.length, lon: lo / points.length };
+/** Bring `lon` within 180 degrees of `ref`, so nearby points stay numerically near. */
+function unwrapLon(lon, ref) {
+  return lon - 360 * Math.round((lon - ref) / 360);
 }
 
-module.exports = { SpatialIndex, dbscan, haversine, centroid };
+function centroid(points) {
+  let la = 0, lo = 0;
+  for (const p of points) { la += p.lat; lo += unwrapLon(p.lon, points[0].lon); }
+  return { lat: la / points.length, lon: unwrapLon(lo / points.length, 0) };
+}
+
+module.exports = { SpatialIndex, dbscan, haversine, centroid, unwrapLon };
