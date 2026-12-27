@@ -1,178 +1,139 @@
 'use strict';
 
 /*
- * Project launcher + import flows. A project is a base folder holding copied
- * photos plus its own catalog. Native folder/file pickers are used when running
- * in Electron (window.sgtNative); in a plain browser we fall back to typed paths.
+ * The first screen (which library to open, or how to start one) and adding photos.
+ * In the desktop app the system's own pickers are used; in a browser, the app's
+ * folder browser.
  */
-
-(function () {
-  const $ = (sel) => document.querySelector(sel);
+const Projects = (function () {
   const native = () => (window.sgtNative && window.sgtNative.isElectron ? window.sgtNative : null);
-  const App = () => window.GalleryApp;
+  const basename = (p) => String(p).replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'Photos';
+  let canClose = false;
 
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"]/g, (c) =>
-      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  }
-  function basename(p) {
-    const parts = String(p).replace(/[\\/]+$/, '').split(/[\\/]/);
-    return parts[parts.length - 1] || 'Project';
-  }
+  /** Open what a request returns; `then` runs once it is on screen. */
+  async function activate({ project }, options) { $('#launcher').hidden = true; await App.openProject(project, options); }
 
-  /* ------------------------------- Active UI ------------------------------- */
-
-  function setActiveUI(project) {
-    hideLauncher();
-    $('#projectName').textContent = project && project.name ? project.name : 'Project';
-    $('#projectChip').classList.remove('hidden');
-    $('#importBtn').classList.remove('hidden');
-    $('#refreshBtn').classList.remove('hidden');
+  /** Run a create request again with the user's consent when the place looks risky. */
+  async function careful(request) {
+    try { return await request(false); } catch (e) {
+      if (e.code !== 'NEEDS_CONFIRMATION') throw e;
+      return (await confirmBox({ title: 'Use this folder?', message: e.message, confirm: 'Use it anyway' })) ? request(true) : null;
+    }
   }
 
-  function hideActiveChrome() {
-    $('#projectChip').classList.add('hidden');
-    $('#importBtn').classList.add('hidden');
-    $('#refreshBtn').classList.add('hidden');
-  }
+  const linkFolder = attempt(async () => {
+    const c = await FolderBrowser.choose({ mode: 'link', title: 'Browse a folder', subtitle: 'Choose the folder that holds your photos, on this computer or an external drive. Nothing in it is changed.', confirm: 'Browse this folder' });
+    if (!c) return;
+    const r = await careful((ok) => API.linkProject(c.baseDir, c.name, ok));
+    if (!r) return;
+    await activate(r, { fresh: !r.existing });
+    App.runScan(() => API.rescan());
+  });
 
-  /* ------------------------------- Launcher -------------------------------- */
+  const newLibrary = attempt(async () => {
+    const c = await FolderBrowser.choose({ mode: 'new' });
+    if (!c) return;
+    const r = await careful((ok) => API.newProject(c.baseDir, c.name || basename(c.baseDir), ok));
+    if (!r) return;
+    await activate(r, { fresh: true });
+    App.runScan(() => API.rescan()); // photos already in the folder, where they are
+  });
 
-  // Version + "Check for updates" in the launcher footer (desktop app only —
-  // a plain browser can't self-update). The native menu also has the action,
-  // but the menu bar is auto-hidden, so this is the visible entry point.
-  async function renderFooter() {
-    const foot = $('#launcherFoot');
-    if (!foot) return;
+  const openLibrary = attempt(async () => {
+    const c = await FolderBrowser.choose({ mode: 'open' });
+    if (c) await openAt(c.baseDir);
+  });
+  const openAt = attempt(async (baseDir) => activate(await API.openProject(baseDir)));
+
+  const demo = attempt(async () => {
+    const r = await API.demoProject();
+    await activate(r, { fresh: r.importing });
+    if (r.importing) App.runScan(() => Promise.resolve());
+  });
+
+  /** Point a linked library at the place its photos are now. */
+  const reconnect = attempt(async (project) => {
+    const c = await FolderBrowser.choose({ mode: 'pick', title: `Where is ${project.name} now?`, subtitle: `It was in ${project.baseDir}. Choose the folder that holds the same photos.`, confirm: 'Use this folder' });
+    if (!c) return;
+    await activate(await API.post('/api/projects/reconnect', { baseDir: c.baseDir }));
+    toast('Found it. Everything is as you left it.');
+    App.runScan(() => API.rescan());
+  });
+
+  async function showLauncher(closable = false) {
+    canClose = closable;
+    $('#launcher').hidden = false;
+    $('#lcClose').hidden = !closable;
+    $('#lcVersion').innerHTML = '';
     const n = native();
-    if (!n || !n.checkForUpdates) { foot.innerHTML = ''; return; }
-    let ver = '';
-    try { ver = n.appVersion ? await n.appVersion() : ''; } catch (_) { /* ignore */ }
-    foot.innerHTML = '';
-    if (ver) {
-      const v = document.createElement('span');
-      v.className = 'lf-ver';
-      v.textContent = 'v' + ver;
-      foot.appendChild(v);
-      foot.appendChild(document.createTextNode(' · '));
+    if (n && n.checkForUpdates) {
+      const version = await n.appVersion().catch(() => '');
+      $('#lcVersion').append(`Version ${version} `, button('Check for updates', { cls: 'link', run: () => n.checkForUpdates() }));
     }
-    const btn = document.createElement('button');
-    btn.className = 'lf-link';
-    btn.textContent = 'Check for updates';
-    btn.addEventListener('click', () => { try { n.checkForUpdates(); } catch (_) { /* ignore */ } });
-    foot.appendChild(btn);
-  }
-
-  async function showLauncher() {
-    hideActiveChrome();
-    renderFooter();
     const host = $('#lcRecent');
-    host.innerHTML = '<span class="muted">Loading…</span>';
-    try {
-      const { projects } = await API.projectsRecent();
-      if (!projects.length) {
-        host.innerHTML = '<span class="muted">No recent projects yet.</span>';
-      } else {
-        host.innerHTML = '';
-        for (const p of projects) {
-          const card = document.createElement('button');
-          card.className = 'recent-card';
-          card.innerHTML = `<span class="rc-name">${esc(p.name)}</span><span class="rc-path">${esc(p.baseDir)}</span>`;
-          card.addEventListener('click', () => openProjectAt(p.baseDir));
-          host.appendChild(card);
-        }
-      }
-    } catch (e) {
-      host.innerHTML = '<span class="muted">Could not load recent projects.</span>';
+    let projects = [];
+    try { ({ projects } = await API.projectsRecent()); } catch (e) { toast(e.message, true); }
+    host.innerHTML = '';
+    $('#lcRecentBox').hidden = !projects.length;
+    for (const p of projects) {
+      const row = el('div', 'recent');
+      const b = button(p.name, { cls: 'recent-open', run: () => openAt(p.baseDir) });
+      b.prepend(el('span', 'recent-icon', icon(p.linked ? 'drive' : 'folder')));
+      b.append(el('small', '', `${esc(p.baseDir)}${p.available ? '' : p.linked ? '<br />Not connected. Opens with saved previews.' : '<br />Not found. Is its drive connected?'}`));
+      b.disabled = !p.available && !p.linked;
+      row.append(b, button(`Remove ${p.name} from this list`, { ic: 'close', cls: 'icon-btn', iconOnly: true, run: attempt(async () => { await API.post('/api/projects/recent/remove', { baseDir: p.baseDir }); showLauncher(canClose); }) }));
+      host.append(row);
     }
-    $('#projectLauncher').classList.remove('hidden');
   }
 
-  function hideLauncher() {
-    $('#projectLauncher').classList.add('hidden');
+  /* ------------------------------- Adding photos ------------------------------ */
+
+  function importDialog() {
+    if (App.project.linked) { toast('This library shows a folder as it is. Put photos in the folder, then choose Look for changes.'); return; }
+    const n = native();
+    const body = el('div', 'stack', '<p>Photos are copied into this library. The originals stay where they are and are not changed.</p>');
+    const run = (start) => { d.close(); App.runScan(start); };
+    const row = el('div', 'row');
+    row.append(button('Choose a folder…', { ic: 'folder', cls: 'btn btn-primary', run: attempt(async () => {
+      if (n) { const dirs = await n.pickFolders(); if (dirs && dirs.length) run(() => API.importFolders(dirs)); return; }
+      const c = await FolderBrowser.choose({ mode: 'pick', title: 'Add a folder of photos', subtitle: 'Photos in it and in the folders below are copied into your library.', confirm: 'Add this folder' });
+      if (c) run(() => API.importFolders([c.baseDir]));
+    }) }));
+    if (n) row.append(button('Choose photos…', { ic: 'image', run: attempt(async () => { const files = await n.pickFiles(); if (files && files.length) run(() => API.importFiles(files)); }) }));
+    body.append(row);
+    const d = dialog({ title: 'Add photos', cls: 'small', body });
   }
 
-  function activate(project) {
-    setActiveUI(project);
-    App().refreshAll();
-    App().switchView('moments');
+  /** Commands from the desktop app's menu bar. */
+  function menuCommand(name) {
+    if (document.querySelector('dialog[open]')) return;
+    if (['new-project', 'open-project', 'close-project'].includes(name) && App.busy()) { toast('Wait for the current job to finish first', true); return; }
+    if (name === 'new-project') newLibrary();
+    else if (name === 'open-project') openLibrary();
+    else if (!App.project) toast('Open a library first', true);
+    else if (name === 'close-project') { showLauncher(true); }
+    else if (name === 'refresh') App.runScan(() => API.rescan());
+    else if (name === 'import-folders' || name === 'import-files') importDialog();
   }
 
-  async function newProject() {
-    const choice = await window.FolderBrowser.choose({ mode: 'new' });
-    if (!choice || !choice.baseDir) return;
-    try {
-      const r = await API.newProject(choice.baseDir, choice.name || basename(choice.baseDir));
-      activate(r.project);
-    } catch (e) { App().toast(e.message, true); }
+  /** Quiet word about an update; the details are in the desktop app's own window. */
+  function updateState(u) {
+    const host = $('#updateNote');
+    host.hidden = u.state !== 'available';
+    if (host.hidden) return;
+    host.innerHTML = `<span>Version ${esc(u.version)} is available.</span>`;
+    host.append(button('See what’s new', { cls: 'link', run: () => native().checkForUpdates() }), button('Later', { cls: 'link', run: () => { host.hidden = true; native().updateAction('later'); } }));
   }
 
-  async function openProject() {
-    const choice = await window.FolderBrowser.choose({ mode: 'open' });
-    if (!choice || !choice.baseDir) return;
-    openProjectAt(choice.baseDir);
-  }
-
-  async function openProjectAt(baseDir) {
-    try {
-      const r = await API.openProject(baseDir);
-      activate(r.project);
-    } catch (e) { App().toast(e.message, true); }
-  }
-
-  async function demo() {
-    try {
-      const r = await API.demoProject();
-      setActiveUI(r.project);
-      App().switchView('moments');
-      if (r.importing) App().runScanUI(() => Promise.resolve({ started: true }));
-      else App().refreshAll();
-    } catch (e) { App().toast(e.message, true); }
-  }
-
-  /* -------------------------------- Import --------------------------------- */
-
-  function openImportDialog() {
-    const hasNative = !!native();
-    $('#impFolders').classList.toggle('hidden', !hasNative);
-    $('#impFiles').classList.toggle('hidden', !hasNative);
-    $('#impFallback').classList.toggle('hidden', hasNative);
-    $('#impPaths').value = '';
-    $('#importDialog').classList.remove('hidden');
-  }
-  function closeImportDialog() { $('#importDialog').classList.add('hidden'); }
-
-  async function importFoldersNative() {
-    const dirs = await native().pickFolders();
-    if (dirs && dirs.length) { closeImportDialog(); App().runScanUI(() => API.importFolders(dirs)); }
-  }
-  async function importFilesNative() {
-    const files = await native().pickFiles();
-    if (files && files.length) { closeImportDialog(); App().runScanUI(() => API.importFiles(files)); }
-  }
-  function importFoldersTyped() {
-    const sources = $('#impPaths').value.split('\n').map((s) => s.trim()).filter(Boolean);
-    if (!sources.length) { App().toast('Enter at least one folder path.', true); return; }
-    closeImportDialog();
-    App().runScanUI(() => API.importFolders(sources));
-  }
-
-  /* --------------------------------- Wiring -------------------------------- */
-
-  let wired = false;
   function init() {
-    if (wired) return; wired = true;
-    $('#lcNew').addEventListener('click', newProject);
-    $('#lcOpen').addEventListener('click', openProject);
+    $('#lcLink').addEventListener('click', linkFolder);
+    $('#lcNew').addEventListener('click', newLibrary);
+    $('#lcOpen').addEventListener('click', openLibrary);
     $('#lcDemo').addEventListener('click', demo);
-    $('#switchProjectBtn').addEventListener('click', showLauncher);
-    $('#importBtn').addEventListener('click', openImportDialog);
-    $('#impClose').addEventListener('click', closeImportDialog);
-    $('#impFolders').addEventListener('click', importFoldersNative);
-    $('#impFiles').addEventListener('click', importFilesNative);
-    $('#impFallbackGo').addEventListener('click', importFoldersTyped);
-    $('#importDialog').addEventListener('click', (e) => { if (e.target.id === 'importDialog') closeImportDialog(); });
+    $('#lcClose').addEventListener('click', () => { $('#launcher').hidden = true; });
+    const n = native();
+    if (n && n.onMenu) n.onMenu(menuCommand);
+    if (n && n.onUpdate) n.onUpdate(updateState);
   }
-
-  window.Projects = { init, showLauncher, hideLauncher, setActiveUI };
+  return { init, showLauncher, importDialog, reconnect };
 })();

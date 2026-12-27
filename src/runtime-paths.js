@@ -19,10 +19,10 @@ const config = require('./config');
  * the recent-projects registry, not a catalog.
  */
 
-let active = null; // { baseDir, sgDir, name } | null
+let active = null; // { id, baseDir, sgDir, name, linked } | null. `linked`: sgDir is outside baseDir
 
-function setActive({ baseDir, sgDir, name }) {
-  active = { baseDir, sgDir, name: name || null };
+function setActive({ id, baseDir, sgDir, name, linked }) {
+  active = { id: id || null, baseDir, sgDir, name: name || null, linked: !!linked };
   return active;
 }
 

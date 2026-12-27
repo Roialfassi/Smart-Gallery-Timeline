@@ -1,9 +1,9 @@
 # Smart Gallery Timeline
 
-A local-first, chronological photo catalog organized into **projects**, with a calendar
-date browser, maps, journeys, spatial clustering, safe metadata tagging, and a journey
-slideshow + MP4 exporter. No cloud, no build step — a Node + Express backend and a
-vanilla-JS frontend over a SQLite catalog.
+Trips, places and years, found in the photo folders you already have. Search with your own
+words ("Italy 2022", "Paris favorites"), open a trip, pick photos, and turn them into a
+slideshow or a video. Everything stays on your computer: no cloud, no account, no build
+step — a Node + Express backend and a vanilla-JS frontend over a SQLite catalog.
 
 ## Install
 
@@ -13,7 +13,7 @@ Grab the latest **`Smart Gallery Timeline Setup <version>.exe`** from the
 [**Releases**](https://github.com/Roialfassi/Smart-Gallery-Timeline/releases/latest) page
 and run it. It's a per-user install (no admin required) that adds Start-menu and desktop
 shortcuts and an uninstaller. Launching it opens a native window with the project launcher —
-click **Try the demo library** for a one-click tour, or **New project** to pick your own folder.
+click **Look around with demo photos** for a tour, or **Browse a folder** to see your own photos.
 
 > Releases are built automatically by GitHub Actions from a pushed version tag — see
 > [Releasing](#releasing) below.
@@ -30,7 +30,7 @@ From a git clone:
 git clone https://github.com/Roialfassi/Smart-Gallery-Timeline.git
 cd Smart-Gallery-Timeline
 npm install --omit=dev   # runtime only — skips the ~200 MB Electron build toolchain
-npm run seed             # generate 56 demo photos across 5 trips (Paris, Rome, Tokyo, California, London)
+npm run seed             # build the demo library: 46 photos, 5 trips
 npm start                # serve http://127.0.0.1:4173
 ```
 
@@ -38,10 +38,8 @@ Or from a ZIP — no git required. Download
 [**the latest source ZIP**](https://github.com/Roialfassi/Smart-Gallery-Timeline/archive/refs/heads/main.zip),
 extract it, open a terminal in the extracted folder and run the same three commands.
 
-Open **http://127.0.0.1:4173**. You'll land on the **project launcher** — click
-**Try the demo library** for a one-click tour, or **New project** to start your own and
-**＋ Import photos** to copy folders/files into it. The five tabs are **Date · Map ·
-Timeline · Cluster · Slideshow**.
+Open **http://127.0.0.1:4173** and choose **Look around with demo photos**, or start with your
+own (see [Your photos](#your-photos)).
 
 > Use plain `npm install` (without `--omit=dev`) only if you also want to build the Windows
 > desktop installer — see [Desktop app](#desktop-app--windows-installer).
@@ -64,24 +62,52 @@ it), and the app detects an `ffmpeg` already on your `PATH` if the bundled one i
 
 > **Network use:** installing pulls packages from npm; after that the app is offline-first.
 > Your photos, catalog, and all processing stay on your machine, and the reverse-geocoder is
-> fully offline. The **map views are the one exception** — base map tiles are fetched from a
+> fully offline. There are two exceptions. **Map views:** base map tiles are fetched from a
 > public tile server (ArcGIS) at runtime, so Map, Slideshow, and the in-photo mini-map render
-> blank tiles when you're offline. Leaflet itself is vendored under `public/vendor/`, so the
-> app shell and every non-map view work with no network.
+> blank tiles when you're offline. Leaflet and the flag font (Windows has no flag emoji;
+> Twemoji, CC-BY-4.0) are vendored under `public/vendor/`, so the
+> app shell and every non-map view work with no network. **Update checks:** the installed
+> app asks GitHub for the latest version at most once a day; you can turn this off in the
+> **Help** menu.
 
-## Projects
+## Your photos
 
-A **project is a folder.** It holds the photos you import plus a `.smartgallery/`
-subfolder containing that project's own SQLite catalog + thumbnails, so a project is
-self-contained and portable — copy the folder and the catalog goes with it.
+There are two ways to start:
 
-- **New / Open** a project from the launcher (native folder pickers in the desktop app;
-  typed paths in a plain browser). The most recent project re-opens automatically on launch.
-- **Import** copies the chosen folder(s)/file(s) into the project's base folder, then
-  indexes them (incremental scan → thumbnails → rollups). **⟳ Refresh** re-scans the base
-  folder to pick up external edits.
-- **Date tab**: a calendar drill-down — pick a year → month → day to jump straight to a
-  day's photos. **Timeline** remains the continuous infinite-scroll grid.
+- **Browse a folder** shows a folder where it is, also on an external drive. Nothing is copied
+  into it, moved or changed. Albums, tags and previews are kept in the app's own folder on
+  this computer. When the drive is unplugged you can still look around using saved previews;
+  if the folder has moved, choose **Find the folder**.
+- **Make a library with copies** copies the photos you add into one folder, together with their
+  albums and tags (in a `.smartgallery/` subfolder), so the whole library can be backed up or
+  moved. The originals are not changed.
+
+A photo file is only ever written to when you tick **Also save tags inside the photo file**
+while tagging.
+
+## What you can do
+
+- **Search** by place, date, tag, camera, folder, file name, event or album, and combine them:
+  `Tokyo April 2024`, `Christmas`, `Paris favorites`, `London or Paris`, `Rome -food`,
+  `since 2023 family`. The filter panel adds the same words for you.
+- **Home** brings back photos from this day, recent trips, a year in review and places. Any
+  section, event or date can be hidden.
+- **Timeline** groups photos into days, events, months or years. Drag the ruler or press the
+  date to jump. Events can be renamed, split, merged and given a cover; the changes stay when
+  the folder is scanned again.
+- **Select** photos one by one, as a range (Shift), a whole event or a search result, then
+  favorite, tag, add to an album, show on the map, play, make a video or export copies. The
+  selection and its order are the same everywhere.
+- **Map** shows the routes of your trips. **Slideshow** and **Create video** work from any trip,
+  album, search or selection.
+- **Keyboard:** `/` searches; in a photo, arrows page, `F` favorites and `I` shows details.
+- **Photos without a capture date** (screenshots, messaging-app images, scans) aren't
+  dropped: the date is taken from the file name (`IMG_20240512_143015`,
+  `Screenshot 2024-05-12 at 14.30.15`, …) or, failing that, the file's modified time, and
+  the photo panel marks it as estimated.
+- **HEIC and RAW** photos get thumbnails and a full-size view even though browsers can't
+  display them: HEIC is decoded by the optional `heic-decode` package (WASM, no compiler),
+  RAW from the full-size JPEG preview the camera embeds in the file.
 
 ## Desktop app / Windows installer
 
@@ -105,9 +131,8 @@ npm run dist        # -> dist-installer/Smart Gallery Timeline Setup <ver>.exe
 and desktop shortcuts and registers an uninstaller. Running the installed app launches a
 native window with the project launcher; the catalog engine runs in-process on a random
 loopback port. Each project's database/thumbnails live in its own base folder under
-`.smartgallery/`, while the recent-projects registry lives under
-`%AppData%\smart-gallery-timeline\cache\`. Click **Try the demo library** for a one-click
-demo project, or **New project** to pick your own base folder.
+`.smartgallery/`; the list of libraries, and the catalogs of folders you only browse, live
+under `%AppData%\smart-gallery-timeline\cache\`.
 
 - `npm run pack` builds just the unpacked app under `dist-installer/win-unpacked/` (no installer).
 - `npm run electron` runs the desktop shell against your dev catalog without packaging.
@@ -116,13 +141,16 @@ demo project, or **New project** to pick your own base folder.
 
 ### Updating
 
-The installed app updates itself from GitHub Releases. It checks quietly on launch and via
-**Help → Check for Updates…** (or **Check for updates** on the project launcher). When a newer
-release exists it offers to download that release's `Setup .exe`, then closes and runs the
-installer (per-user, no admin), which reopens the app on finish. The updater compares the
-running `app.getVersion()` against the latest release tag, so just publishing a new release
-(below) makes it available to every installed copy — no separate update server. See
-`electron/updater.js` (network + install) and `electron/update-utils.js` (version/asset logic).
+The installed app checks GitHub Releases at most once a day, or whenever you choose
+**Help → Check for Updates…**. You can skip a version or turn automatic checks off.
+
+The app only runs an update it can verify: the download must match GitHub's checksum and
+carry a valid signature from a key built into the app. **No signing key is set up yet**, so
+for now the app opens the download page instead. The setup steps are in
+`electron/update-keys.js`.
+
+> **Upgrading from 0.1.x:** install the new version over the old one; don't uninstall first.
+> The 0.1.x uninstaller deletes its whole install folder, including any other files in it.
 
 ## Releasing
 
@@ -140,10 +168,10 @@ git tag v0.2.0
 git push origin main --tags
 ```
 
-The tag name (without the leading `v`) becomes the installer version, so keep it in sync with
-`package.json`. The workflow auto-generates release notes from the commits since the previous
-tag. You can also run it manually from the **Actions** tab (workflow_dispatch) to produce the
-installer as a downloadable build artifact without publishing a Release.
+The tag must match the version in `package.json`, or the workflow refuses it. It runs the
+tests, builds the installer, starts the packaged app once, and publishes the installer with
+a `SHA256SUMS` file. A tag such as `v0.3.0-beta.1` is published as a pre-release. Running
+the workflow by hand from the **Actions** tab builds the installer without publishing it.
 
 ## What it does (by phase)
 
@@ -152,7 +180,8 @@ installer as a downloadable build artifact without publishing a Release.
   its EXIF header is rewritten, so re-tagging never creates a duplicate. (SHA-256 fallback
   for HEIC/RAW.)
 - **EXIF extraction** (date, GPS, camera) with UTC normalization and timezone resolution
-  (EXIF offset → longitude estimate → host offset).
+  (EXIF offset → longitude estimate → host offset). No EXIF date → file-name date → file
+  modified time, recorded in `photos.date_source`.
 - **Offline reverse-geocoding** — point-in-polygon against a simplified Natural Earth
   country set bundled in `data/countries.json`. No network calls.
 - **Keyset-paginated timeline** grouped by day, with materialized decade/year/month rollups.
@@ -161,9 +190,9 @@ installer as a downloadable build artifact without publishing a Release.
 
 ### Phase 2 — Map & journeys
 - Leaflet map of every geotagged photo, **journey tracks** segmented on >80 km / >8 h breaks.
-- **DBSCAN spatial clustering** with a grid spatial index and **stable cluster IDs**
+- **DBSCAN spatial clustering** (engine and API; the app itself shows events) with a grid spatial index and **stable cluster IDs**
   (Jaccard re-association across recomputes), auto-named from folder keywords, renamable.
-- **Apriori keyword-intersection itemsets** surfaced as a clickable tag matrix.
+- **Apriori keyword-intersection itemsets** shown as **Tags used together** in the filter panel.
 
 ### Phase 3 — Tagging & safe write-back
 - Per-photo tag editor with **weighted recommendations**
@@ -174,11 +203,11 @@ installer as a downloadable build artifact without publishing a Release.
   PNG/WebP/HEIC/RAW tags stay in the DB index only.
 
 ### Phase 4 — Slideshow & MP4 export
-- **In-app slideshow** that crossfades through geotagged photos while the map glide-pans
-  to each location.
-- **MP4 exporter** — composes 1280×720 frames (photo pane + journey-track panel) with
-  `sharp`, encodes H.264 via bundled `ffmpeg-static`, streamed progress over SSE, then a
-  downloadable `journey.mp4`. Optional background-music mixing.
+- **In-app slideshow** that crossfades through the selected photos while the map glide-pans
+  to each geotagged one (the map is dropped when nothing in the selection has GPS).
+- **MP4 exporter** — composes 1280×720 frames (photo pane + journey-track panel, or the
+  photo full-frame without GPS) with `sharp`, encodes H.264 via bundled `ffmpeg-static`,
+  streamed progress over SSE, then a downloadable video. Optional background-music mixing.
 
 ## Architecture
 
@@ -194,22 +223,31 @@ src/
     metadata.js          EXIF + dimensions + tz normalization
     geocode.js           offline point-in-polygon country lookup
     thumbnails.js        sharp pipeline + LRU eviction
+    imagedecode.js       HEIC (heic-decode) / RAW (embedded preview) decoding
     scanner.js           incremental scan orchestration
     rollups.js           decade/year/month materialization
     spatial.js           grid index, DBSCAN, haversine
     journeys.js          track segmentation
     clustering.js        stable clusters + Apriori itemsets
     keywords.js          folder-name keyword extraction
+    library.js           shared in-memory list behind search, filters and Home
+    search.js            understands a search and suggests completions
+    cities.js            offline nearest-city lookup
+    grouping.js          events, days, months and years
+    events.js            event names, covers, splits and merges
+    albums.js            albums; memories.js: Home; exportcopies.js: Export copies
     recommend.js         weighted tag recommendation
     exifwriter.js        atomic JPEG header write-back
     exportvideo.js       frame composition + ffmpeg encoding
   api/
     queries.js           keyset pagination, filters, calendar, stats
+    library-routes.js    search, albums, events, Home, bulk actions
     server.js            Express routes + SSE buses (scan/import, export) + project guard
-  index.js               entrypoint (auto-opens the most recent project)
+  index.js               entrypoint (starts at the project launcher)
 electron/                desktop shell: main.js (+ native pickers) + preload.js
-public/                  vanilla-JS SPA (launcher, date calendar, timeline, map, clusters, slideshow)
-scripts/                 seed-demo.js, scan-cli.js, build-countries.js,
+public/                  vanilla-JS SPA; app.js ties the views together, grid.js draws the photos
+assets/demo/             the demo photographs and their sources (photos.json)
+scripts/                 seed-demo.js, scan-cli.js, build-countries.js, build-cities.js,
                          build-installer.js, rebuild-native.js (ABI switch)
 ```
 
@@ -222,6 +260,10 @@ scripts/                 seed-demo.js, scan-cli.js, build-countries.js,
 | `npm run scan -- <path>` | Scan a folder from the CLI. |
 | `npm run doctor` | Check Node version + every dependency, and print how to fix what's broken. |
 | `npm test` | Run the test suite. |
+| `npm run test:fast` | The same tests, several files at a time. |
+| `node scripts/ui-check.js [folder]` | Use the whole app in a real browser and save screenshots. |
+| `node scripts/bench-ui.js` | Measure the interface with 1,000 to 100,000 photos. |
+| `node scripts/bench-scan.js` | Measure a first scan and switching libraries. |
 
 ## Configuration
 
@@ -236,3 +278,10 @@ Each project stores its SQLite DB + thumbnails under its own `<base>/.smartgalle
 > the right ABI. For the Node side it verifies by actually loading the module (rather than
 > trusting a marker file), so upgrading Node is detected and repaired automatically instead
 > of failing at runtime.
+
+## Credits
+
+- City names: [GeoNames](https://www.geonames.org/), CC BY 4.0. Countries: Natural Earth, public domain.
+- Demo photographs: CC0 or public domain, from Wikimedia Commons. `assets/demo/photos.json`
+  lists the photographer and source of each. Their dates and cameras are made up for the demo.
+- Map: Leaflet, with tiles from Esri. Flags: Twemoji, CC BY 4.0.

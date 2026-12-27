@@ -1,231 +1,149 @@
 'use strict';
 
-/* Live Slideshow & MP4 Creator (Phase 4 — plan/features.md §5).
- * Advances through geotagged photos with crossfade transitions while the Leaflet
- * map glide-pans to each photo's GPS coordinates. Also drives the MP4 exporter. */
-
-window.Slideshow = (function () {
-  let map = null;
-  let trackLayer = null;
-  let cursorMarker = null;
-  let photos = [];
-  let idx = 0;
+/*
+ * The slideshow. It starts from a plain list of ids, so it begins at once however many
+ * photos there are; captions and places are fetched a few dozen photos ahead.
+ */
+const Slideshow = (function () {
+  const WINDOW = 60;
+  let root;
+  let ids = [];
+  let details = new Map();
+  let at = 0;
   let playing = false;
-  let timer = null;
-  let needsLoad = true;
-  let activeImg = 'A';          // which of the two stacked <img> is showing
-  let exporting = false;
+  let timer = 0;
+  let seq = 0;
+  let front = 0;
+  let dirty = true;
+  let map = null;
+  let dot = null;
+  let line = null;
+  let idle = 0;
 
-  const $ = (s) => document.querySelector(s);
-
-  const qs = (base, filters) => {
-    const p = new URLSearchParams(Object.entries(filters).filter(([, v]) => v != null && v !== ''));
-    const s = p.toString();
-    return s ? `${base}?${s}` : base;
-  };
-
-  function ensureMap() {
-    if (map) return;
-    map = L.map('ssMap', { zoomControl: false, attributionControl: false, worldCopyJump: true })
-      .setView([25, 10], 2);
-    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19 }).addTo(map);
-    trackLayer = L.layerGroup().addTo(map);
+  function build() {
+    if (root) return;
+    root = $('#view-slideshow');
+    root.innerHTML = `<div class="ss-stage"><img class="ss-img" alt="" /><img class="ss-img" alt="" /><div class="ss-caption"></div><div class="ss-map"></div></div>
+      <div class="ss-bar"><input type="range" class="ss-seek" min="0" value="0" aria-label="Position in the slideshow" /><div class="ss-controls"></div></div>`;
+    const c = $('.ss-controls', root);
+    build.play = button('Play', { ic: 'play', cls: 'icon-btn ss-play', iconOnly: true, title: 'Play or pause (Space)', run: toggle });
+    build.play.id = 'ssPlay';
+    const count = el('span', 'ss-count');
+    count.id = 'ssCount';
+    const speed = el('label', 'ss-speed', '<span></span><input type="range" min="1.5" max="8" step="0.5" aria-label="Seconds for each photo" />');
+    const s = $('input', speed);
+    const label = () => { $('span', speed).textContent = `${s.value} s each`; };
+    s.value = Prefs.get('seconds');
+    label();
+    s.addEventListener('input', () => { Prefs.set('seconds', Number(s.value)); label(); if (playing) schedule(); });
+    build.mapBtn = button('Map', { ic: 'map', cls: 'icon-btn', iconOnly: true, title: 'Show or hide the map', run: () => { Prefs.set('slideMap', !Prefs.get('slideMap')); drawMap(); } });
+    c.append(button('Previous photo', { ic: 'left', cls: 'icon-btn', iconOnly: true, run: () => { pause(); go(at - 1); } }), build.play, button('Next photo', { ic: 'right', cls: 'icon-btn', iconOnly: true, run: () => { pause(); go(at + 1); } }),
+      count, el('span', 'spacer'), speed, build.mapBtn, button('Full screen', { ic: 'full', cls: 'icon-btn', iconOnly: true, run: () => (document.fullscreenElement ? document.exitFullscreen() : root.requestFullscreen()) }));
+    const video = button('Create video', { ic: 'video', cls: 'btn btn-primary', run: async () => { pause(); if (document.fullscreenElement) await document.exitFullscreen(); VideoMaker.open(scope()); } });
+    video.id = 'ssVideo';
+    c.append(video);
+    $('.ss-seek', root).addEventListener('input', (e) => { pause(); go(Number(e.target.value), true); });
+    $('.ss-stage', root).addEventListener('click', (e) => { if (!e.target.closest('.ss-map')) toggle(); });
+    // Controls fade while playing and come back with the pointer.
+    const wake = () => { root.classList.remove('quiet'); clearTimeout(idle); idle = setTimeout(() => { if (playing) root.classList.add('quiet'); }, 2500); };
+    root.addEventListener('pointermove', wake);
+    root.addEventListener('focusin', wake);
+    document.addEventListener('keydown', (e) => {
+      if (App.view !== 'slideshow' || Viewer.isOpen() || document.querySelector('dialog[open]') || e.target.closest('input, button')) return;
+      const act = { ' ': toggle, ArrowLeft: () => { pause(); go(at - 1); }, ArrowRight: () => { pause(); go(at + 1); } }[e.key];
+      if (act) { e.preventDefault(); wake(); act(); }
+    });
   }
+  const scope = () => ({ ids, title: App.scope ? App.scope.title : Search.q || App.project.name });
 
   async function load() {
-    ensureMap();
-    const filters = { ...GalleryApp.state.filters };
-    let geo;
-    try {
-      geo = await API.get(qs('/api/geo', filters));
-    } catch (e) { GalleryApp.toast(e.message, true); return; }
-
-    photos = geo.photos || [];
-    idx = 0;
-    needsLoad = false;
-
-    const empty = photos.length === 0;
-    $('#slideshowEmpty').classList.toggle('hidden', !empty);
-    $('#ssStage').classList.toggle('hidden', empty);
-    drawTrack();
-    if (!empty) showCurrent(true);
-    updateCounter();
-  }
-
-  function drawTrack() {
-    trackLayer.clearLayers();
-    cursorMarker = null;
-    if (!photos.length) return;
-    const maxDist = 80 * 1000; // journey-break threshold (km → m), matches backend
-    let seg = [];
-    const flush = () => {
-      if (seg.length >= 2) {
-        L.polyline(seg, { color: '#1a73e8', weight: 3, opacity: 0.7 }).addTo(trackLayer);
-      }
-      seg = [];
-    };
-    for (let i = 0; i < photos.length; i++) {
-      const p = photos[i];
-      const ll = [p.latitude, p.longitude];
-      if (i > 0) {
-        const prev = photos[i - 1];
-        if (haversine(prev.latitude, prev.longitude, p.latitude, p.longitude) > maxDist) flush();
-      }
-      seg.push(ll);
-      L.circleMarker(ll, { radius: 3, color: '#1a73e8', weight: 0, fillColor: '#1a73e8', fillOpacity: 0.8 })
-        .addTo(trackLayer);
-    }
-    flush();
-    cursorMarker = L.circleMarker([photos[0].latitude, photos[0].longitude], {
-      radius: 9, color: '#fff', weight: 2, fillColor: '#ea4335', fillOpacity: 1,
-    }).addTo(trackLayer);
-  }
-
-  function haversine(la1, lo1, la2, lo2) {
-    const R = 6371000, toRad = (d) => (d * Math.PI) / 180;
-    const dLa = toRad(la2 - la1), dLo = toRad(lo2 - lo1);
-    const a = Math.sin(dLa / 2) ** 2 + Math.cos(toRad(la1)) * Math.cos(toRad(la2)) * Math.sin(dLo / 2) ** 2;
-    return 2 * R * Math.asin(Math.sqrt(a));
-  }
-
-  function showCurrent(immediate) {
-    const p = photos[idx];
-    if (!p) return;
-    const crossfade = $('#ssTransition').checked && !immediate;
-
-    const next = activeImg === 'A' ? 'B' : 'A';
-    const cur = $('#ssImg' + activeImg);
-    const incoming = $('#ssImg' + next);
-    incoming.onload = () => {
-      incoming.classList.add('active');
-      cur.classList.remove('active');
-      activeImg = next;
-    };
-    incoming.src = API.thumb(p.id, 'PREVIEW');
-    if (immediate) {
-      // first paint: no fade
-      incoming.classList.add('active');
-      cur.classList.remove('active');
-      activeImg = next;
-    }
-    void crossfade; // CSS transition handles the fade when .active toggles
-
-    // Caption
-    const date = p.date_taken ? new Date(p.date_taken).toISOString().slice(0, 10) : '';
-    $('#ssCaption').innerHTML =
-      `<strong>${esc(p.file_name)}</strong><span>${date} · ${COUNTRY_FLAG(p.country_code)} ${esc(p.country_code || '')}</span>`;
-
-    // Glide-pan the map to the photo location
-    map.flyTo([p.latitude, p.longitude], Math.max(map.getZoom(), 8), {
-      duration: immediate ? 0 : 1.1, easeLinearity: 0.25,
-    });
-    if (cursorMarker) cursorMarker.setLatLng([p.latitude, p.longitude]);
-    updateCounter();
-  }
-
-  function updateCounter() {
-    $('#ssCounter').textContent = photos.length ? `${idx + 1} / ${photos.length}` : '';
-  }
-
-  function next() {
-    if (!photos.length) return;
-    idx = (idx + 1) % photos.length;
-    showCurrent(false);
-  }
-  function prev() {
-    if (!photos.length) return;
-    idx = (idx - 1 + photos.length) % photos.length;
-    showCurrent(false);
-  }
-
-  function play() {
-    if (!photos.length || playing) return;
-    playing = true;
-    $('#ssPlay').innerHTML = '❚❚ Pause';
-    const tick = () => {
-      const secs = Number($('#ssSpeed').value) || 2.5;
-      timer = setTimeout(() => { next(); tick(); }, secs * 1000);
-    };
-    tick();
-  }
-  function pause() {
-    playing = false;
-    clearTimeout(timer);
-    $('#ssPlay').innerHTML = '▶ Play';
-  }
-  function togglePlay() { playing ? pause() : play(); }
-
-  /* ------------------------------ MP4 export ------------------------------ */
-
-  function startExport() {
-    if (exporting) return;
-    exporting = true;
-    const panel = $('#ssExportPanel');
-    panel.classList.remove('hidden');
-    panel.innerHTML = '<div class="ss-export-status">Starting export…</div><div class="bar"><span style="width:0%"></span></div>';
-    $('#ssExport').disabled = true;
-
-    const es = new EventSource('/api/export/stream');
-    es.onmessage = (ev) => {
-      const evt = JSON.parse(ev.data);
-      renderExportProgress(panel, evt);
-      if (evt.phase === 'complete' || evt.phase === 'fatal') {
-        es.close();
-        exporting = false;
-        $('#ssExport').disabled = false;
-      }
-    };
-    es.onerror = () => { es.close(); exporting = false; $('#ssExport').disabled = false; };
-
-    const secondsPerPhoto = Number($('#ssSpeed').value) || 2.5;
-    API.post('/api/export/mp4', { filters: GalleryApp.state.filters, secondsPerPhoto })
-      .catch((e) => {
-        GalleryApp.toast(e.message, true);
-        es.close(); exporting = false; $('#ssExport').disabled = false;
-        panel.innerHTML = `<div class="ss-export-status err">${esc(e.message)}</div>`;
-      });
-  }
-
-  function renderExportProgress(panel, evt) {
-    let pct = 0, label = evt.phase;
-    if (evt.phase === 'frames') { pct = (evt.processed / Math.max(evt.total, 1)) * 100; label = `Rendering frames ${evt.processed}/${evt.total}`; }
-    else if (evt.phase === 'encoding') { pct = 100; label = 'Encoding H.264 video…'; }
-    else if (evt.phase === 'complete') {
-      panel.innerHTML =
-        `<div class="ss-export-status ok">✓ Export ready — ${evt.frames} frames</div>
-         <a class="btn btn-primary" href="/api/export/download" download="journey.mp4">⬇ Download journey.mp4</a>
-         <video class="ss-export-preview" src="/api/export/download" controls></video>`;
-      GalleryApp.toast('MP4 export complete');
-      return;
-    } else if (evt.phase === 'fatal') {
-      panel.innerHTML = `<div class="ss-export-status err">Export failed: ${esc(evt.message || '')}</div>`;
-      return;
-    }
-    panel.innerHTML = `<div class="ss-export-status">${label}</div><div class="bar"><span style="width:${pct}%"></span></div>`;
-  }
-
-  /* --------------------------------- API ---------------------------------- */
-
-  function show() {
-    ensureMap();
-    setTimeout(() => map.invalidateSize(), 60);
-    if (needsLoad) load();
-  }
-  function invalidate() {
-    needsLoad = true;
+    dirty = false;
+    const mine = ++seq;
     pause();
-    if (GalleryApp.state.view === 'slideshow') load();
+    let list;
+    try { list = App.scope ? App.scope.ids : (await API.post('/api/photos/ids', { q: Search.q })).ids; } catch (e) { dirty = true; toast(e.message, true); return; }
+    if (mine !== seq) return;
+    ids = list;
+    details = new Map();
+    at = 0;
+    const none = $('.empty', root);
+    if (none) none.remove();
+    root.classList.toggle('no-photos', !ids.length);
+    if (!ids.length) { root.append(emptyState({ ic: 'slideshow', title: 'No photos to show', text: Search.q ? 'Nothing matches this search. Remove a word and try again.' : 'Add some photos first.' })); return; }
+    $('.ss-seek', root).max = ids.length - 1;
+    for (const i of root.querySelectorAll('.ss-img')) { i.classList.remove('active'); i.removeAttribute('src'); }
+    await go(0, true);
+    if (mine === seq && App.scope && App.scope.play) { App.scope.play = false; play(); }
   }
 
-  document.addEventListener('DOMContentLoaded', () => {
-    const speed = $('#ssSpeed');
-    if (speed) speed.addEventListener('input', () => { $('#ssSpeedVal').textContent = speed.value + 's'; });
-    const bind = (id, fn) => { const e = $(id); if (e) e.addEventListener('click', fn); };
-    bind('#ssPlay', togglePlay);
-    bind('#ssNext', () => { pause(); next(); });
-    bind('#ssPrev', () => { pause(); prev(); });
-    bind('#ssExport', startExport);
-  });
+  /** Fetch captions around `i`, if they are not here yet. */
+  async function around(i) {
+    const want = [];
+    for (let k = Math.max(0, i - 5); k < Math.min(ids.length, i + WINDOW); k++) if (!details.has(ids[k])) want.push(ids[k]);
+    if (!want.length || (details.has(ids[i]) && want.length < WINDOW / 2)) return;
+    const mine = seq;
+    const rows = await API.photos(want).catch(() => []);
+    if (mine === seq) for (const p of rows) details.set(p.id, p);
+  }
 
-  return { show, invalidate };
+  async function go(i, instant) {
+    if (!ids.length) return;
+    at = (i + ids.length) % ids.length;
+    const index = at;
+    const mine = seq;
+    const id = ids[index];
+    const next = new Image();
+    next.src = API.thumb(id, 'PREVIEW');
+    // Change over only once the photo is ready, so nothing half-drawn is ever shown.
+    await Promise.all([around(index), next.decode().catch(() => {})]);
+    if (mine !== seq || index !== at) return;
+    const imgs = root.querySelectorAll('.ss-img');
+    const incoming = imgs[1 - front];
+    incoming.src = next.src;
+    root.classList.toggle('instant', !!instant);
+    incoming.classList.add('active');
+    imgs[front].classList.remove('active');
+    front = 1 - front;
+    const p = details.get(id);
+    $('.ss-caption', root).innerHTML = p ? `<strong>${esc([p.city, COUNTRY_NAME(p.country_code)].filter(Boolean).join(', ') || fmtDate(localDate(p)))}</strong>${p.country_code ? `<span>${esc(fmtDate(localDate(p)))}</span>` : ''}` : '';
+    incoming.alt = p ? fmtDate(localDate(p)) : '';
+    $('.ss-seek', root).value = at;
+    $('#ssCount').textContent = `${num(at + 1)} of ${num(ids.length)}`;
+    drawMap();
+    if (ids[at + 1]) new Image().src = API.thumb(ids[at + 1], 'PREVIEW');
+    if (playing) schedule();
+  }
+
+  function drawMap() {
+    const p = details.get(ids[at]);
+    const host = $('.ss-map', root);
+    const on = Prefs.get('slideMap') && !!p && p.latitude != null;
+    host.classList.toggle('on', on);
+    build.mapBtn.setAttribute('aria-pressed', String(Prefs.get('slideMap')));
+    if (!on) return;
+    const here = [p.latitude, p.longitude];
+    if (!map) {
+      map = makeMap(host, { attributionControl: true, dragging: false, scrollWheelZoom: false, doubleClickZoom: false, keyboard: false });
+      line = L.polyline([], { color: cssColor('--accent-strong'), weight: 3, opacity: 0.8 }).addTo(map);
+      dot = L.circleMarker(here, { radius: 8, color: '#fff', weight: 2.5, fillColor: cssColor('--accent-strong'), fillOpacity: 1 }).addTo(map);
+      map.setView(here, 11);
+    }
+    const far = map.distance(map.getCenter(), here) > 500000;
+    dot.setLatLng(here);
+    line.setLatLngs(ids.slice(Math.max(0, at - 30), at + 1).map((id) => details.get(id)).filter((d) => d && d.latitude != null).map((d) => [d.latitude, d.longitude]));
+    if (far || matchMedia('(prefers-reduced-motion: reduce)').matches) map.setView(here, 11, { animate: false }); else map.panTo(here, { duration: 0.9 });
+  }
+
+  function schedule() { clearTimeout(timer); timer = setTimeout(() => go(at + 1), Prefs.get('seconds') * 1000); }
+  function play() { if (!ids.length) return; playing = true; paint(); schedule(); }
+  function pause() { playing = false; clearTimeout(timer); if (root) { root.classList.remove('quiet'); paint(); } }
+  function toggle() { if (playing) pause(); else play(); }
+  function paint() { build.play.innerHTML = icon(playing ? 'pause' : 'play'); build.play.setAttribute('aria-label', playing ? 'Pause' : 'Play'); }
+
+  return {
+    show() { build(); if (map) map.invalidateSize(); if (dirty) load(); else if (App.scope && App.scope.play) { App.scope.play = false; play(); } },
+    hide() { if (root) pause(); if (document.fullscreenElement) document.exitFullscreen(); },
+    refresh() { dirty = true; if (App.view === 'slideshow') load(); },
+    scopeChanged() { dirty = true; },
+  };
 })();

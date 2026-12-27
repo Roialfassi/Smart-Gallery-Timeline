@@ -13,17 +13,13 @@ const { placeName } = require('./naming');
 
 const { JACCARD_STABLE_THRESHOLD, CENTROID_SHIFT_STABLE_METERS } = config.clustering;
 
-function jaccard(aSet, bSet) {
-  let inter = 0;
-  for (const x of aSet) if (bSet.has(x)) inter++;
-  const union = aSet.size + bSet.size - inter;
-  return union === 0 ? 0 : inter / union;
-}
-
 const autoName = placeName; // shared place labelling (see services/naming.js)
 
 /**
  * Compute (and persist with stable IDs) spatial clusters at a given radius.
+ *
+ * Clusters describe the whole catalog. Filters only narrow what is returned: a
+ * filtered request never deletes, shrinks or renames a stored cluster.
  */
 function computeSpatialClusters(radiusMeters, q = {}) {
   const db = getDb();
@@ -32,46 +28,57 @@ function computeSpatialClusters(radiusMeters, q = {}) {
     Math.min(config.spatial.SPATIAL_CLUSTER_RADIUS_MAX_METERS, Number(radiusMeters) || config.spatial.SPATIAL_CLUSTER_RADIUS_DEFAULT_METERS)
   );
 
-  const { where, params } = buildFilters(q);
+  const everything = buildFilters({});
   const rows = db
-    .prepare(`SELECT id, latitude AS lat, longitude AS lon, folder_name, country_code FROM photos WHERE ${where} AND latitude IS NOT NULL`)
-    .all(params);
-  const byId = new Map(rows.map((r) => [r.id, r]));
+    .prepare(`SELECT id, latitude AS lat, longitude AS lon, folder_name, country_code FROM photos WHERE ${everything.where} AND latitude IS NOT NULL ORDER BY id`)
+    .all(everything.params);
+  const { where, params } = buildFilters(q);
+  const selected = where === everything.where
+    ? null // no filters
+    : new Set(db.prepare(`SELECT id FROM photos WHERE ${where} AND latitude IS NOT NULL`).all(params).map((r) => r.id));
 
   const rawClusters = dbscan(rows, radius, 2);
 
   // Existing clusters at this radius (for stable-ID re-association).
-  const existing = db
-    .prepare("SELECT * FROM clusters WHERE type = 'spatial' AND radius_meters = ?")
+  const existing = new Map(db
+    .prepare("SELECT * FROM clusters WHERE type = 'spatial' AND radius_meters = ? ORDER BY id")
     .all(radius)
-    .map((c) => ({
-      ...c,
-      members: new Set(db.prepare('SELECT photo_id FROM photo_clusters WHERE cluster_id = ?').all(c.id).map((r) => r.photo_id)),
-    }));
+    .map((c) => [c.id, { ...c, size: 0 }]));
+  const memberOf = new Map(); // photo id -> existing cluster ids
+  for (const m of db
+    .prepare("SELECT pc.photo_id, pc.cluster_id FROM photo_clusters pc JOIN clusters c ON c.id = pc.cluster_id WHERE c.type = 'spatial' AND c.radius_meters = ?")
+    .all(radius)) {
+    existing.get(m.cluster_id).size++;
+    if (!memberOf.has(m.photo_id)) memberOf.set(m.photo_id, []);
+    memberOf.get(m.photo_id).push(m.cluster_id);
+  }
   const usedExisting = new Set();
 
   const resolved = rawClusters.map((pts) => {
-    const ids = new Set(pts.map((p) => p.id));
     const c = centroid(pts);
-    let match = null, matchScore = 0;
-    for (const ex of existing) {
-      if (usedExisting.has(ex.id)) continue;
-      const j = jaccard(ids, ex.members);
+    const shared = new Map(); // existing cluster id -> photos in common
+    for (const p of pts) for (const id of memberOf.get(p.id) || []) shared.set(id, (shared.get(id) || 0) + 1);
+    let match = null, matchScore = -1;
+    for (const [id, inter] of shared) {
+      if (usedExisting.has(id)) continue;
+      const ex = existing.get(id);
+      const j = inter / (pts.length + ex.size - inter);
       const shift = haversine(c.lat, c.lon, ex.center_latitude, ex.center_longitude);
-      const shares = [...ids].some((id) => ex.members.has(id));
-      if (j > JACCARD_STABLE_THRESHOLD || (shift < CENTROID_SHIFT_STABLE_METERS && shares)) {
-        if (j >= matchScore) { match = ex; matchScore = j; }
-      }
+      if (j <= JACCARD_STABLE_THRESHOLD && shift >= CENTROID_SHIFT_STABLE_METERS) continue;
+      // On a tie the cluster the user named wins, then the older one.
+      if (j > matchScore || (j === matchScore &&
+        (ex.custom_named - match.custom_named || match.id - ex.id) > 0)) { match = ex; matchScore = j; }
     }
     if (match) usedExisting.add(match.id);
-    return { ids: [...ids], center: c, match, members: pts.map((p) => byId.get(p.id)) };
+    return { ids: pts.map((p) => p.id), center: c, match, members: pts };
   });
 
   // Persist: drop unused existing clusters of this radius, upsert matched/new,
-  // and replace memberships.
+  // and replace memberships. A cluster the user named is kept even when its photos
+  // are gone for now (an unplugged drive), so the name returns with them.
   const tx = db.transaction(() => {
-    for (const ex of existing) {
-      if (!usedExisting.has(ex.id)) {
+    for (const ex of existing.values()) {
+      if (!usedExisting.has(ex.id) && !ex.custom_named) {
         db.prepare('DELETE FROM clusters WHERE id = ?').run(ex.id); // cascades photo_clusters
       }
     }
@@ -103,11 +110,15 @@ function computeSpatialClusters(radiusMeters, q = {}) {
   });
   tx();
 
-  // Build response payload.
+  // Response: only the photos the filters select, and clusters that have any.
+  const shown = resolved
+    .map((r) => (selected ? { ...r, members: r.members.filter((m) => selected.has(m.id)) } : r))
+    .filter((r) => r.members.length)
+    .map((r) => ({ ...r, ids: r.members.map((m) => m.id) }));
   return {
     radius,
-    count: resolved.length,
-    clusters: resolved
+    count: shown.length,
+    clusters: shown
       .map((r) => ({
         id: r.id,
         name: r.name,
@@ -117,79 +128,73 @@ function computeSpatialClusters(radiusMeters, q = {}) {
         sampleIds: r.ids.slice(0, 4),
         countries: [...new Set(r.members.map((m) => m.country_code).filter(Boolean))],
       }))
-      .sort((a, b) => b.photoCount - a.photoCount),
+      .sort((a, b) => b.photoCount - a.photoCount || a.id - b.id),
   };
+}
+
+/** Values present in both ascending arrays. */
+function intersect(a, b) {
+  const out = [];
+  for (let i = 0, j = 0; i < a.length && j < b.length;) {
+    if (a[i] === b[j]) { out.push(a[i]); i++; j++; } else if (a[i] < b[j]) i++; else j++;
+  }
+  return out;
 }
 
 /**
  * Apriori keyword-intersection itemsets (sizes 2-3) above the min-support
- * threshold (default 5% of the active gallery).
+ * threshold (default 5% of the filtered gallery). Each tag keeps the sorted list
+ * of photos carrying it, so an itemset's support is one list intersection.
  */
 function wordItemsets(q = {}) {
   const db = getDb();
   const { where, params } = buildFilters(q);
-  const photoIds = db.prepare(`SELECT id FROM photos WHERE ${where}`).all(params).map((r) => r.id);
-  const total = photoIds.length;
+  const total = db.prepare(`SELECT COUNT(*) n FROM photos WHERE ${where}`).get(params).n;
   if (total === 0) return { total: 0, minSupport: 0, itemsets: [] };
-
-  const idSet = new Set(photoIds);
-  const rows = db
-    .prepare('SELECT pt.photo_id, t.name FROM photo_tags pt JOIN tags t ON t.id = pt.tag_id')
-    .all();
-  const tx = new Map(); // photo_id -> Set(tags)
-  for (const r of rows) {
-    if (!idSet.has(r.photo_id)) continue;
-    let s = tx.get(r.photo_id);
-    if (!s) { s = new Set(); tx.set(r.photo_id, s); }
-    s.add(r.name);
-  }
-  const transactions = [...tx.values()].map((s) => [...s]);
   const minSupportCount = Math.max(2, Math.ceil(config.tagging.MIN_SUPPORT_TAG_INTERSECTION * total));
 
-  // L1
-  const single = new Map();
-  for (const t of transactions) for (const item of t) single.set(item, (single.get(item) || 0) + 1);
-  const freq1 = [...single.entries()].filter(([, c]) => c >= minSupportCount).map(([k]) => k);
-  const freq1Set = new Set(freq1);
+  // One pass over the matching links; ascending photo ids per tag.
+  const byTag = new Map(); // tag id -> [photo id, ...]
+  const links = db.prepare(
+    `SELECT tag_id, photo_id FROM photo_tags WHERE photo_id IN (SELECT id FROM photos WHERE ${where}) ORDER BY photo_id`
+  ).raw();
+  for (const [tag, photo] of links.iterate(params)) {
+    const list = byTag.get(tag);
+    if (list) list.push(photo); else byTag.set(tag, [photo]);
+  }
+  const nameOf = db.prepare('SELECT name FROM tags WHERE id = ?').pluck();
+  const frequent = [...byTag].filter(([, l]) => l.length >= minSupportCount)
+    .map(([id, list]) => ({ name: nameOf.get(id), list }))
+    .sort((a, b) => (a.name < b.name ? -1 : 1));
+  const names = frequent.map((t) => t.name);
+  const lists = frequent.map((t) => t.list);
 
-  const countItemset = (items) => {
-    let c = 0;
-    for (const t of transactions) {
-      const ts = new Set(t);
-      if (items.every((i) => ts.has(i))) c++;
+  // Pairs, then triples i<j<k whose three pairs are all frequent.
+  const pairs = new Map(); // i -> Map(j -> photo list)
+  const found = [];
+  for (let i = 0; i < names.length; i++) {
+    const row = new Map();
+    for (let j = i + 1; j < names.length; j++) {
+      const both = intersect(lists[i], lists[j]);
+      if (both.length < minSupportCount) continue;
+      row.set(j, both);
+      found.push({ items: [names[i], names[j]], count: both.length });
     }
-    return c;
-  };
-
-  // L2
-  const pairs = [];
-  for (let i = 0; i < freq1.length; i++) {
-    for (let j = i + 1; j < freq1.length; j++) {
-      const items = [freq1[i], freq1[j]].sort();
-      const c = countItemset(items);
-      if (c >= minSupportCount) pairs.push({ items, support: c });
+    pairs.set(i, row);
+  }
+  for (const [i, row] of pairs) {
+    for (const [j, both] of row) {
+      for (const k of row.keys()) {
+        if (k <= j || !pairs.get(j).has(k)) continue;
+        const n = intersect(both, lists[k]).length;
+        if (n >= minSupportCount) found.push({ items: [names[i], names[j], names[k]], count: n });
+      }
     }
   }
 
-  // L3 (join frequent pairs sharing one item)
-  const triples = [];
-  const seenTriple = new Set();
-  for (let a = 0; a < pairs.length; a++) {
-    for (let b = a + 1; b < pairs.length; b++) {
-      const merged = [...new Set([...pairs[a].items, ...pairs[b].items])].sort();
-      if (merged.length !== 3) continue;
-      const key = merged.join('|');
-      if (seenTriple.has(key)) continue;
-      seenTriple.add(key);
-      if (!merged.every((i) => freq1Set.has(i))) continue;
-      const c = countItemset(merged);
-      if (c >= minSupportCount) triples.push({ items: merged, support: c });
-    }
-  }
-
-  const itemsets = [...pairs, ...triples]
-    .map((s) => ({ items: s.items, count: s.support, support: +(s.support / total).toFixed(3) }))
-    .sort((a, b) => b.count - a.count || a.items.length - b.items.length)
+  const itemsets = found
+    .map((s) => ({ ...s, support: +(s.count / total).toFixed(3) }))
+    .sort((a, b) => b.count - a.count || a.items.length - b.items.length || (a.items.join() < b.items.join() ? -1 : 1))
     .slice(0, 40);
 
   return { total, minSupport: +(minSupportCount / total).toFixed(3), minSupportCount, itemsets };

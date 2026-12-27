@@ -3,6 +3,8 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const config = require('../config');
+const { samePath, isInside } = require('../db/paths');
 
 /**
  * Host-filesystem browser backing the in-app folder picker (New / Open project).
@@ -68,15 +70,99 @@ function shortcuts() {
   }).map((s) => ({ ...s, kind: 'shortcut' }));
 }
 
+const PLACES_TTL_MS = 30 * 1000;
+let placesCache = null; // { at, value }
+
+/** Shortcuts and drives. Checking 26 drive letters can stall on a dead mapping, so not on every click. */
+function places() {
+  if (!placesCache || Date.now() - placesCache.at > PLACES_TTL_MS) {
+    placesCache = { at: Date.now(), value: [...shortcuts(), ...drives()] };
+  }
+  return placesCache.value;
+}
+
+/** Folders of the operating system and installed programs. */
+function systemFolders() {
+  const { env } = process;
+  return process.platform === 'win32'
+    ? [env.SystemRoot, env.ProgramFiles, env['ProgramFiles(x86)'], env.ProgramData, env.APPDATA, env.LOCALAPPDATA,
+      path.join(os.homedir(), 'AppData')].filter(Boolean)
+    : ['/bin', '/etc', '/lib', '/usr', '/var', '/System', '/Library', '/Applications', path.join(os.homedir(), 'Library')];
+}
+
+/**
+ * Reasons to think twice before making `dir` a project, as [{ code, message, path? }].
+ * Advice only: nothing is refused. Codes: DRIVE_ROOT, HOME_FOLDER, SYSTEM_FOLDER,
+ * INSIDE_PROJECT, CONTAINS_PROJECT.
+ */
+function locationWarnings(dir, childProjects = []) {
+  const abs = path.resolve(String(dir));
+  const warnings = [];
+  const warn = (code, message, extra) => warnings.push({ code, message, ...extra });
+  if (path.dirname(abs) === abs) {
+    warn('DRIVE_ROOT', 'This is a whole drive. Every image on it, including those of programs, would be added.');
+  }
+  // The temp folder lies inside AppData but is fine to use.
+  if (systemFolders().some((s) => isInside(s, abs)) && !isInside(os.tmpdir(), abs)) {
+    warn('SYSTEM_FOLDER', 'This folder belongs to Windows or to installed programs. Choose a folder of your own.');
+  } else if (isInside(abs, os.homedir()) && path.dirname(abs) !== abs) {
+    warn('HOME_FOLDER', samePath(abs, os.homedir())
+      ? 'This is your whole user folder. App icons and browser caches would be added too. Choose a photo folder inside it.'
+      : 'This folder contains the user folders of this computer. Choose a photo folder instead.');
+  }
+  for (let up = path.dirname(abs), last = abs; up !== last; last = up, up = path.dirname(up)) {
+    if (!isProjectDir(up)) continue;
+    warn('INSIDE_PROJECT', `This folder is inside the project "${path.basename(up) || up}". Its photos would disappear from that project.`, { path: up });
+    break;
+  }
+  if (childProjects.length) {
+    warn('CONTAINS_PROJECT', 'This folder contains other projects. Their photos will not be included.', { path: childProjects[0] });
+  }
+  return warnings;
+}
+
+/**
+ * Count the photos a project here would start with. Stops at `limit` photos or
+ * after `timeMs`, whichever comes first, so it is safe on any folder.
+ * @returns {Promise<{count:number, capped:boolean, timedOut:boolean}>} both false when complete
+ */
+async function countImages(dir, { limit = 5000, timeMs = 1500, signal } = {}) {
+  const images = new Set(config.formats.ALL_IMAGES);
+  const result = { count: 0, capped: false, timedOut: false };
+  const root = path.resolve(String(dir));
+  const deadline = Date.now() + timeMs;
+  let timer;
+  const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(null), timeMs); });
+  const queue = [root];
+  while (queue.length) {
+    if (Date.now() >= deadline || (signal && signal.aborted)) { result.timedOut = true; break; }
+    const current = queue.shift(); // nearest folders first
+    const entries = await Promise.race([fs.promises.readdir(current, { withFileTypes: true }).catch(() => []), timeout]);
+    if (!entries) { result.timedOut = true; break; }
+    if (current !== root && entries.some((e) => e.name.toLowerCase() === SG_DIR)) continue;
+    for (const ent of entries) {
+      if (ent.isDirectory()) {
+        if (ent.name !== 'node_modules' && !ent.name.startsWith('.')) queue.push(path.join(current, ent.name));
+      } else if (ent.isFile() && !ent.name.startsWith('._') && images.has(path.extname(ent.name).toLowerCase())) {
+        if (result.count >= limit) { result.capped = true; break; }
+        result.count++;
+      }
+    }
+    if (result.capped) break;
+  }
+  clearTimeout(timer);
+  return result;
+}
+
 /**
  * List the directories inside `dir`. With no `dir` (the "This PC" root) returns
  * just the places (shortcuts + drives). `places` is always included so the UI
- * can render a stable quick-access sidebar.
+ * can render a stable quick-access sidebar, and `warnings` describes what speaks
+ * against making this folder a project (see locationWarnings).
  */
 function list(dir) {
-  const places = [...shortcuts(), ...drives()];
   if (!dir || !String(dir).trim()) {
-    return { path: null, parent: null, name: 'This PC', isProject: false, places, entries: [] };
+    return { path: null, parent: null, name: 'This PC', isProject: false, places: places(), warnings: [], entries: [] };
   }
 
   const abs = path.resolve(String(dir).trim());
@@ -114,7 +200,8 @@ function list(dir) {
     parent: parentPath !== abs ? parentPath : null, // null at a drive root
     name: path.basename(abs) || abs,
     isProject: isProjectDir(abs),
-    places,
+    places: places(),
+    warnings: locationWarnings(abs, entries.filter((e) => e.isProject).map((e) => e.path)),
     entries,
   };
 }
@@ -137,4 +224,4 @@ function makeDir(parent, name) {
   return { path: target, name: clean };
 }
 
-module.exports = { list, makeDir, isProjectDir };
+module.exports = { list, makeDir, isProjectDir, locationWarnings, countImages };

@@ -4,290 +4,141 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Smart Gallery Timeline</title>
-  <!-- Leaflet + markercluster are vendored under /vendor so the app shell works
-       offline (map tiles still require network — see README). -->
+  <!-- Everything is served from this computer. Only map tiles need the internet. -->
   <link rel="stylesheet" href="/vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="/vendor/markercluster/MarkerCluster.css" />
-  <link rel="stylesheet" href="/vendor/markercluster/MarkerCluster.Default.css" />
   <link rel="stylesheet" href="/css/styles.css" />
+  <script src="/js/api.js"></script>
+  <script src="/js/prefs.js"></script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><g><path fill="#4285F4" d="M12 12C8.4 11.4 8.4 4.8 12 3C15.6 4.8 15.6 11.4 12 12Z"/><path fill="#EA4335" transform="rotate(90 12 12)" d="M12 12C8.4 11.4 8.4 4.8 12 3C15.6 4.8 15.6 11.4 12 12Z"/><path fill="#FBBC04" transform="rotate(180 12 12)" d="M12 12C8.4 11.4 8.4 4.8 12 3C15.6 4.8 15.6 11.4 12 12Z"/><path fill="#34A853" transform="rotate(270 12 12)" d="M12 12C8.4 11.4 8.4 4.8 12 3C15.6 4.8 15.6 11.4 12 12Z"/></g></svg>
-      <h1>Smart Gallery <span>Timeline</span></h1>
+  <div id="app" hidden>
+    <header class="topbar">
+      <button type="button" id="libraryBtn" class="library" aria-haspopup="menu">
+        <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M12 12C8.4 11.4 8.4 4.8 12 3C15.6 4.8 15.6 11.4 12 12Z"/><path fill="#EA4335" transform="rotate(90 12 12)" d="M12 12C8.4 11.4 8.4 4.8 12 3C15.6 4.8 15.6 11.4 12 12Z"/><path fill="#FBBC04" transform="rotate(180 12 12)" d="M12 12C8.4 11.4 8.4 4.8 12 3C15.6 4.8 15.6 11.4 12 12Z"/><path fill="#34A853" transform="rotate(270 12 12)" d="M12 12C8.4 11.4 8.4 4.8 12 3C15.6 4.8 15.6 11.4 12 12Z"/></svg>
+        <span class="library-text"><strong id="libraryName"></strong><small id="libraryCount"></small></span>
+      </button>
+      <div class="search" role="search">
+        <div class="search-box" id="searchBox" data-icon="search">
+          <input type="text" id="searchInput" role="combobox" aria-label="Search your photos" aria-controls="searchPanel" aria-expanded="false" aria-autocomplete="list" autocomplete="off" spellcheck="false" />
+          <span id="searchCount" class="search-count" role="status" hidden></span>
+          <button type="button" id="searchClear" class="icon-btn" data-icon="close" aria-label="Clear search" title="Clear search" hidden></button>
+          <button type="button" id="filterBtn" class="icon-btn" data-icon="filter" aria-label="Filters" title="Filters" aria-controls="filters"></button>
+        </div>
+        <div id="searchPanel" class="search-panel" role="listbox" aria-label="Suggestions" hidden></div>
+      </div>
+      <div class="top-actions">
+        <button type="button" id="importBtn" class="btn" data-icon="plus"><span>Add photos</span></button>
+        <button type="button" id="settingsBtn" class="icon-btn" data-icon="gear" aria-label="Settings" title="Settings"></button>
+      </div>
+    </header>
+
+    <div id="jobs" aria-live="polite"></div>
+    <div id="notice" class="notice" role="status" hidden></div>
+    <div id="updateNote" class="notice quiet" role="status" hidden></div>
+
+    <div class="shell">
+      <nav class="rail" aria-label="Views">
+        <button type="button" data-view="home" data-icon="home"><span>Home</span></button>
+        <button type="button" data-view="timeline" data-icon="timeline"><span>Timeline</span></button>
+        <button type="button" data-view="map" data-icon="map"><span>Map</span></button>
+        <button type="button" data-view="albums" data-icon="album"><span>Albums</span></button>
+        <button type="button" data-view="slideshow" data-icon="slideshow"><span>Slideshow</span></button>
+      </nav>
+      <aside id="filters" class="filters" aria-label="Filters" hidden>
+        <header><h2>Filters</h2><button type="button" id="filterClose" class="icon-btn" data-icon="close" aria-label="Close filters"></button></header>
+        <div id="filterBody"></div>
+      </aside>
+      <main>
+        <div id="scope" class="scope" hidden></div>
+        <section class="view scroller" id="view-home" aria-label="Home" hidden></section>
+        <section class="view" id="view-timeline" aria-label="Timeline" hidden></section>
+        <section class="view" id="view-event" aria-label="Event" hidden></section>
+        <section class="view" id="view-map" aria-label="Map" hidden></section>
+        <section class="view" id="view-albums" aria-label="Albums" hidden></section>
+        <section class="view" id="view-slideshow" aria-label="Slideshow" hidden></section>
+      </main>
     </div>
-    <nav class="tabs" id="tabs">
-      <button class="tab active" data-view="moments">Timeline</button>
-      <button class="tab" data-view="map">Map &amp; Journeys</button>
-      <button class="tab" data-view="slideshow">Slideshow</button>
-    </nav>
-    <div class="topbar-actions" id="topbarActions">
-      <div id="projectChip" class="project-chip hidden">
-        <span class="pc-dot"></span>
-        <span id="projectName" class="pc-name"></span>
-        <button id="switchProjectBtn" class="btn btn-ghost btn-sm" title="Open or create another project">Switch</button>
-      </div>
-      <button id="refreshBtn" class="btn btn-sm hidden" title="Re-scan the project folder for external changes">⟳ Refresh</button>
-      <button id="importBtn" class="btn btn-primary hidden">＋ Import photos</button>
-    </div>
-  </header>
-
-  <div id="scanStatus" class="scan-status hidden"></div>
-
-  <main class="layout">
-    <aside class="sidebar" id="sidebar">
-      <section class="stats-card" id="statsCard">
-        <div class="stat"><span class="stat-num" id="statTotal">–</span><span class="stat-label">Photos</span></div>
-        <div class="stat"><span class="stat-num" id="statGeo">–</span><span class="stat-label">Geotagged</span></div>
-        <div class="stat"><span class="stat-num" id="statCountries">–</span><span class="stat-label">Countries</span></div>
-      </section>
-
-      <section class="filter-group">
-        <h3>Filters</h3>
-        <div id="activeFilters" class="active-filters"></div>
-        <button id="clearFilters" class="btn btn-ghost btn-sm hidden">Clear filters</button>
-      </section>
-
-      <section class="filter-group">
-        <h4>Years</h4>
-        <div id="filterYears" class="chip-list"></div>
-      </section>
-      <section class="filter-group">
-        <h4>Countries</h4>
-        <div id="filterCountries" class="chip-list"></div>
-      </section>
-      <section class="filter-group">
-        <h4>Cameras</h4>
-        <div id="filterCameras" class="chip-list"></div>
-      </section>
-    </aside>
-
-    <!-- TIMELINE VIEW — unified zoomable spatiotemporal grouping -->
-    <section class="view active" id="view-moments">
-      <!-- Toolbar: Time/Space+Time mode · granularity slider · spine/cards · keywords -->
-      <div class="moments-toolbar hidden" id="momentsToolbar">
-        <div class="seg-toggle" id="modeToggle" title="Group by time only, or by location and time together">
-          <button class="seg-toggle-btn active" data-mode="time">Time</button>
-          <button class="seg-toggle-btn" data-mode="spacetime">Space + Time</button>
-        </div>
-
-        <div class="gran-control" title="Drag to zoom the grouping from fine events out to whole years">
-          <span class="gran-cap">narrow</span>
-          <div class="gran-slot">
-            <input type="range" id="granSlider" min="0" max="24" step="1" value="8" />
-            <div class="gran-ticks" id="granTicks"></div>
-          </div>
-          <span class="gran-cap">wide</span>
-          <span class="gran-tier" id="granTier">Trip</span>
-        </div>
-
-        <div class="seg-toggle" id="viewToggle" title="One continuous spine, or a grid of group cards">
-          <button class="seg-toggle-btn" data-view-mode="whole">Spine</button>
-          <button class="seg-toggle-btn active" data-view-mode="grouped">Cards</button>
-        </div>
-
-        <span class="moments-hint" id="momentsHint"></span>
-        <button id="kwBtn" class="btn btn-sm" title="Keyword intersections mined from folder tags">＃ Keywords</button>
-      </div>
-
-      <!-- KEYWORD INTERSECTIONS (Apriori) — folded in from the old Clusters tab -->
-      <div id="kwPanel" class="kw-panel hidden">
-        <h3>Keyword intersections</h3>
-        <div id="tagMatrix" class="tag-matrix"></div>
-      </div>
-
-      <!-- RAIL: trip & period cards (grouped overview) -->
-      <div id="momentsRail" class="moments-rail">
-        <div id="segRail" class="seg-rail"></div>
-        <div id="segEmpty" class="empty-state hidden">
-          <p>No photos yet.</p>
-          <p class="muted">Use <strong>＋ Import photos</strong> to build your Moments timeline.</p>
-        </div>
-      </div>
-
-      <!-- WHOLE: the entire project as one continuous timeline -->
-      <div id="momentsWhole" class="moments-whole hidden">
-        <div id="wholeBody" class="seg-detail-body"></div>
-      </div>
-
-      <!-- DETAIL: a single trip/period, start → finish. For trips the route map
-           sits in a boxy side rail beside the photos (period segments have none). -->
-      <div id="momentsDetail" class="moments-detail hidden">
-        <div id="segDetailHeader" class="seg-detail-header"></div>
-        <div id="segDetailSplit" class="sd-split">
-          <div id="segDetailBody" class="seg-detail-body"></div>
-          <div id="sdResizer" class="sd-resizer hidden" title="Drag to resize the map · double-click to reset"></div>
-          <aside id="segDetailSide" class="sd-side hidden">
-            <div id="sdMap" class="sd-map"></div>
-          </aside>
-        </div>
-      </div>
-
-      <!-- FILTERED GRID: flat photo grid, shown when a filter / cluster / tag is active -->
-      <div id="momentsGrid" class="moments-grid hidden">
-        <div class="rollup-strip" id="rollupStrip"></div>
-        <div class="timeline-grid-wrap" id="timelineScroll">
-          <div id="timelineGrid" class="timeline-grid"></div>
-          <div id="timelineSentinel" class="sentinel"></div>
-          <div id="timelineEmpty" class="empty-state hidden">
-            <p>No photos match these filters.</p>
-            <p class="muted">Clear filters to return to your Moments timeline.</p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- MAP VIEW (Phase 2) — clicking a marker shrinks the map into the side rail
-         and opens the photo beside it (Map Focus mode; see map.js). -->
-    <section class="view" id="view-map">
-      <div class="map-toolbar">
-        <button id="mapBack" class="btn btn-sm map-back">‹ Back to map</button>
-        <label class="switch"><input type="checkbox" id="journeyToggle" checked /> Journey tracks</label>
-        <span class="map-info" id="mapInfo"></span>
-      </div>
-      <div class="map-focus-row" id="mapFocusRow">
-        <div class="mf-stage" id="mfStage">
-          <button class="mf-nav mf-prev" id="mfPrev" aria-label="Previous photo">‹</button>
-          <div class="mf-imgwrap"><img id="mfImage" alt="" /></div>
-          <button class="mf-nav mf-next" id="mfNext" aria-label="Next photo">›</button>
-          <div class="mf-caption" id="mfCaption"></div>
-        </div>
-        <div class="mf-rail" id="mfRail">
-          <div id="leafletMap" class="leaflet-map"></div>
-          <div class="mf-meta" id="mfMeta"></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- SLIDESHOW VIEW (Phase 4) -->
-    <section class="view" id="view-slideshow">
-      <div class="slideshow-toolbar">
-        <button id="ssPlay" class="btn btn-primary">▶ Play</button>
-        <button id="ssPrev" class="btn btn-sm">‹</button>
-        <button id="ssNext" class="btn btn-sm">›</button>
-        <label class="ss-speed">Seconds / photo
-          <input type="range" id="ssSpeed" min="1" max="6" step="0.5" value="2.5" />
-          <span id="ssSpeedVal">2.5s</span>
-        </label>
-        <label class="switch"><input type="checkbox" id="ssTransition" checked /> Crossfade</label>
-        <span class="ss-counter" id="ssCounter"></span>
-        <button id="ssExport" class="btn btn-export">⬇ Export MP4</button>
-      </div>
-      <div class="slideshow-stage" id="ssStage">
-        <div class="ss-photo-pane">
-          <img id="ssImgA" class="ss-img" alt="" />
-          <img id="ssImgB" class="ss-img" alt="" />
-          <div class="ss-caption" id="ssCaption"></div>
-        </div>
-        <div class="ss-map-pane">
-          <div id="ssMap" class="ss-map"></div>
-        </div>
-      </div>
-      <div id="ssExportPanel" class="ss-export-panel hidden"></div>
-      <div id="slideshowEmpty" class="empty-state hidden">
-        <p>No geotagged photos to present.</p>
-        <p class="muted">Scan a library with GPS-tagged photos to build a journey slideshow.</p>
-      </div>
-    </section>
-  </main>
-
-  <!-- LIGHTBOX -->
-  <div id="lightbox" class="lightbox hidden">
-    <button class="lb-close" id="lbClose">✕</button>
-    <button class="lb-nav lb-prev" id="lbPrev">‹</button>
-    <div class="lb-stage">
-      <img id="lbImage" alt="" />
-    </div>
-    <button class="lb-nav lb-next" id="lbNext">›</button>
-    <aside class="lb-panel" id="lbPanel"></aside>
+    <div id="selectionBar" class="selection-bar" role="toolbar" aria-label="Selected photos" hidden></div>
   </div>
 
-  <!-- PROJECT LAUNCHER (shown until a project is open) -->
-  <div id="projectLauncher" class="launcher hidden">
-    <div class="launcher-card">
-      <div class="launcher-head">
-        <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><g><path fill="#4285F4" d="M12 12C8.4 11.4 8.4 4.8 12 3C15.6 4.8 15.6 11.4 12 12Z"/><path fill="#EA4335" transform="rotate(90 12 12)" d="M12 12C8.4 11.4 8.4 4.8 12 3C15.6 4.8 15.6 11.4 12 12Z"/><path fill="#FBBC04" transform="rotate(180 12 12)" d="M12 12C8.4 11.4 8.4 4.8 12 3C15.6 4.8 15.6 11.4 12 12Z"/><path fill="#34A853" transform="rotate(270 12 12)" d="M12 12C8.4 11.4 8.4 4.8 12 3C15.6 4.8 15.6 11.4 12 12Z"/></g></svg>
-        <h2>Smart Gallery <span>Timeline</span></h2>
-        <p class="muted">Open a project, or create a new one. A project is a folder that holds
-          your imported photos plus its own catalog.</p>
-      </div>
-      <div class="launcher-actions">
-        <button id="lcNew" class="btn btn-primary">＋ New project</button>
-        <button id="lcOpen" class="btn">📂 Open project…</button>
-        <button id="lcDemo" class="btn btn-ghost">Try the demo library</button>
-      </div>
-      <div class="launcher-recent">
-        <h4>Recent projects</h4>
-        <div id="lcRecent" class="recent-list"></div>
-      </div>
-      <div class="launcher-foot" id="launcherFoot"></div>
+  <dialog id="viewer" class="viewer" aria-label="Photo"></dialog>
+
+  <!-- First screen: which library -->
+  <div id="launcher" class="launcher" hidden>
+    <div class="launcher-inner">
+      <header>
+        <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M12 12C8.4 11.4 8.4 4.8 12 3C15.6 4.8 15.6 11.4 12 12Z"/><path fill="#EA4335" transform="rotate(90 12 12)" d="M12 12C8.4 11.4 8.4 4.8 12 3C15.6 4.8 15.6 11.4 12 12Z"/><path fill="#FBBC04" transform="rotate(180 12 12)" d="M12 12C8.4 11.4 8.4 4.8 12 3C15.6 4.8 15.6 11.4 12 12Z"/><path fill="#34A853" transform="rotate(270 12 12)" d="M12 12C8.4 11.4 8.4 4.8 12 3C15.6 4.8 15.6 11.4 12 12Z"/></svg>
+        <h1>See your photos again</h1>
+        <p>Trips, places and years, found in the folders you already have. Your photos stay on this computer.</p>
+        <button type="button" id="lcClose" class="icon-btn" data-icon="close" aria-label="Back to the library" hidden></button>
+      </header>
+      <section id="lcRecentBox" hidden>
+        <h2>Your libraries</h2>
+        <div id="lcRecent"></div>
+      </section>
+      <section>
+        <h2>Start with your photos</h2>
+        <div class="starts">
+          <button type="button" id="lcLink" class="start" data-icon="drive">
+            <strong>Browse a folder</strong>
+            <span>Photos stay where they are, also on an external drive. Nothing is copied into the folder, moved or changed. Albums, tags and previews are kept in the app’s own folder on this computer.</span>
+          </button>
+          <button type="button" id="lcNew" class="start" data-icon="copy">
+            <strong>Make a library with copies</strong>
+            <span>Photos you add are copied into one folder together with their albums and tags, so it is easy to back up or move. The originals are not changed.</span>
+          </button>
+        </div>
+        <p class="launcher-more"><button type="button" id="lcDemo" class="link">Look around with demo photos</button><button type="button" id="lcOpen" class="link">Open a library from a folder…</button></p>
+      </section>
+      <footer id="lcVersion" class="muted small"></footer>
     </div>
   </div>
 
-  <!-- IMPORT DIALOG -->
-  <div id="importDialog" class="modal hidden">
-    <div class="modal-card">
-      <button class="modal-close" id="impClose">✕</button>
-      <h2>Import photos</h2>
-      <p class="muted">Photos are copied into this project's folder so the project stays self-contained.</p>
-      <div class="import-choices">
-        <button id="impFolders" class="btn btn-primary">📁 Choose folder(s)…</button>
-        <button id="impFiles" class="btn">🖼 Choose files…</button>
-      </div>
-      <div id="impFallback" class="import-fallback hidden">
-        <label>Folder path(s) — one per line:</label>
-        <textarea id="impPaths" rows="3" placeholder="C:\Users\me\Pictures\Trip"></textarea>
-        <button id="impFallbackGo" class="btn btn-primary btn-sm">Import these folders</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- FOLDER BROWSER — in-app folder explorer for New / Open project -->
-  <div id="folderModal" class="modal hidden">
-    <div class="modal-card fb-card">
-      <button class="modal-close" id="fbClose">✕</button>
-      <h2 id="fbTitle">Choose a folder</h2>
+  <!-- Folder browser for running in a plain browser, which has no pickers for this -->
+  <dialog id="folderModal" class="dialog wide" aria-labelledby="fbTitle">
+    <header class="dialog-head"><h2 id="fbTitle"></h2><button type="button" class="icon-btn" id="fbClose" data-icon="close" aria-label="Close"></button></header>
+    <div class="dialog-body">
       <p class="muted" id="fbSubtitle"></p>
-
-      <div class="fb-pathbar">
-        <input id="fbPath" type="text" spellcheck="false" placeholder="Paste or type a folder path…" />
-        <button id="fbGo" class="btn btn-sm">Go</button>
+      <div class="inline-form">
+        <input id="fbPath" type="text" spellcheck="false" placeholder="Paste or type a folder path" aria-label="Folder path" />
+        <button type="button" id="fbGo" class="btn">Go</button>
       </div>
-
       <div class="fb-body">
-        <aside class="fb-places" id="fbPlaces"></aside>
+        <div class="fb-places" id="fbPlaces"></div>
         <div class="fb-list" id="fbList"></div>
       </div>
-
-      <div class="fb-newrow hidden" id="fbNewRow">
-        <input id="fbNewFolder" type="text" placeholder="New folder name…" />
-        <button id="fbMkdir" class="btn btn-sm">＋ Create folder</button>
+      <div class="inline-form" id="fbNewRow">
+        <input id="fbNewFolder" type="text" placeholder="New folder name" aria-label="New folder name" />
+        <button type="button" id="fbMkdir" class="btn">Create folder</button>
       </div>
-      <div class="fb-namerow hidden" id="fbNameRow">
-        <label for="fbProjName">Project name</label>
-        <input id="fbProjName" type="text" placeholder="My Photos" />
-      </div>
-
-      <div class="fb-footer">
-        <span class="fb-selected" id="fbSelected"></span>
-        <span class="fb-spacer"></span>
-        <button class="btn" id="fbCancel">Cancel</button>
-        <button class="btn btn-primary" id="fbConfirm" disabled>Select</button>
-      </div>
+      <label class="field" id="fbNameRow"><span>Library name</span><input id="fbProjName" type="text" /></label>
     </div>
-  </div>
+    <footer class="dialog-foot">
+      <span class="fb-selected"><span id="fbSelected"></span><small id="fbCount" role="status"></small></span>
+      <button type="button" class="btn" id="fbCancel">Cancel</button>
+      <button type="button" class="btn btn-primary" id="fbConfirm" disabled></button>
+    </footer>
+  </dialog>
+
+  <div id="toast" role="status" popover="manual"></div>
 
   <script src="/vendor/leaflet/leaflet.js"></script>
-  <script src="/vendor/markercluster/leaflet.markercluster.js"></script>
-  <script src="/js/api.js"></script>
-  <script src="/js/app.js"></script>
+  <script src="/js/icons.js"></script>
+  <script src="/js/ui.js"></script>
+  <script src="/js/selection.js"></script>
+  <script src="/js/grid.js"></script>
   <script src="/js/folderbrowser.js"></script>
   <script src="/js/projects.js"></script>
-  <script src="/js/timeline.js"></script>
-  <script src="/js/map.js"></script>
-  <script src="/js/clusters.js"></script>
   <script src="/js/tagging.js"></script>
+  <script src="/js/viewer.js"></script>
+  <script src="/js/video.js"></script>
+  <script src="/js/actions.js"></script>
+  <script src="/js/search.js"></script>
+  <script src="/js/timeline.js"></script>
+  <script src="/js/home.js"></script>
+  <script src="/js/albums.js"></script>
+  <script src="/js/map.js"></script>
   <script src="/js/slideshow.js"></script>
+  <script src="/js/app.js"></script>
 </body>
 </html>

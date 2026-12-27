@@ -1,509 +1,401 @@
 'use strict';
 
-/*
- * Timeline view — the unified zoomable spatiotemporal grouping (successor to the
- * old Moments + Clusters split). One chronological spine; a single granularity
- * slider scales the grouping from fine events out to whole years, and a Time /
- * Space+Time toggle decides whether location participates.
- *
- *   spine   — the ENTIRE project as one continuous timeline (oldest → newest),
- *             each group a banner you can dive into.
- *   cards   — a grid of group cards; click one to open it.
- *   detail  — a single group, start → finish, with a route map when it moves.
- *   grid    — the flat infinite-scroll grid (when a sidebar filter/tag is on).
- *
- * Groups come from /api/groups at the current (mode, step). Diving into a group
- * fetches its photos; the slider and mode are the primary controls.
- */
+/* The timeline: every photo, grouped by days, events, months or years. */
 
-window.MomentsView = (function () {
-  const $ = (s) => document.querySelector(s);
-  const App = () => window.GalleryApp;
-  const el = (tag, cls, html) => {
-    const e = document.createElement(tag);
-    if (cls) e.className = cls;
-    if (html != null) e.innerHTML = html;
-    return e;
-  };
+const ZOOMS = [[0, 'Days'], [8, 'Events'], [16, 'Months'], [20, 'Years']];
 
-  const WHOLE_MAX = 400;     // libraries this size or smaller default to the spine
-  const STOP_MERGE_KM = 25;  // detail route: photos within this join one "stop"
+/** "12 photos, 340 km" below an event's name. */
+function eventFacts(g) {
+  const bits = [g.photoCount < g.totalCount ? `${num(g.photoCount)} of ${photosText(g.totalCount)}` : photosText(g.photoCount)];
+  if (g.km >= 1) bits.push(`${num(Math.round(g.km))} km`);
+  return bits.join(', ');
+}
+const flags = (list) => (list || []).slice(0, 4).map(COUNTRY_FLAG).join('');
 
-  let mode = 'time';         // 'time' | 'spacetime'
-  let step = 8;              // granularity slider position
-  let steps = 24;            // slider max (from the API)
-  let tiers = ['Event', 'Trip', 'Month', 'Year'];
+/** Change a trip or event. `at` is { mode, step }; `then(card)` runs with the event as it is now. */
+const EventEdits = {
+  async rename(g, at, then) {
+    const title = await ask({ title: 'Name this event', label: 'Name', value: g.custom ? g.title : '', confirm: 'Save name', note: `Leave it empty to go back to “${g.custom ? 'the automatic name' : g.title}”.`, optional: true });
+    if (title === null) return;
+    await API.post('/api/events/update', { photoId: g.coverPhotoId, title, ...at });
+    then();
+  },
+  async merge(g, at, direction, then) {
+    const { joinedAt } = await API.post('/api/events/merge', { photoId: g.coverPhotoId, direction, ...at });
+    toast('Events merged', false, { label: 'Undo', run: attempt(async () => { await API.post('/api/events/split', { photoId: joinedAt, ...at }); then(); }) });
+    then();
+  },
+  menu(anchor, g, at, then, extra = []) {
+    const run = (fn) => attempt(fn);
+    menu(anchor, [
+      { label: 'Rename…', ic: 'edit', run: run(() => EventEdits.rename(g, at, then)) },
+      ...extra,
+      at.calendar ? null : { label: 'Merge with earlier event', ic: 'merge', run: run(() => EventEdits.merge(g, at, 'previous', then)) },
+      at.calendar ? null : { label: 'Merge with later event', ic: 'merge', run: run(() => EventEdits.merge(g, at, 'next', then)) },
+      at.calendar ? null : { label: 'Undo splits and merges here', ic: 'refresh', run: run(async () => { await API.post('/api/events/reset', { photoId: g.coverPhotoId, ...at }); then(); }) },
+      '-',
+      { label: 'Create video', ic: 'video', run: run(async () => Actions.makeVideo(await eventScope(g, at))) },
+      { label: 'Add to album…', ic: 'album', run: run(async () => Actions.addToAlbum((await eventScope(g, at)).ids)) },
+      { label: 'Never show on Home', ic: 'hide', run: run(async () => { await API.post('/api/memories/hide', { kind: 'range', key: `${g.start.slice(0, 10)}/${g.end.slice(0, 10)}` }); Home.stale(); toast('These days won’t appear on Home'); }) },
+    ]);
+  },
+};
+/** All photos of an event, start to finish. */
+async function eventScope(g, { mode, step }) {
+  const { ids } = await API.layout({ mode, step, group: g.id, order: 'oldest' });
+  return { ids, title: g.title };
+}
+const eventAddress = (g, { mode, step }) => `event/${g.id}/${mode}/${step}`;
 
-  let groups = [];           // lightweight cards (cards rail + detail nav)
-  let wholeGroups = [];      // groups with inlined photos (spine view)
-  let total = 0;
-  let tierName = '';
-  let view = 'rail';         // 'rail' | 'whole' | 'detail' | 'grid'
-  let display = null;        // null = auto; otherwise 'whole' | 'grouped'
-  let curIndex = -1;
-  let gridLoaded = false;
-  let sdMap = null;
-  let wired = false;
-  let resizerWired = false;
-  let loadSeq = 0;           // guards against out-of-order async loads while dragging
-  const SIDE_W_KEY = 'sgt.sdSideWidth';
+const Timeline = (function () {
+  let root;
+  let scroller;
+  let grid;
+  let cards;
+  let ruler;
+  let data = null;
+  let loadedKey = null;
+  let seq = 0;
+  let saveTimer = 0;
+  let returnTo = null; // where to be when coming back to this view
+  const at = () => ({ mode: Prefs.get('mode'), step: data ? data.step : Prefs.get('step'), calendar: data && data.calendar });
+  const active = () => (Prefs.get('display') === 'covers' ? cards : grid);
+  const key = () => JSON.stringify([API.project, Search.q, Prefs.get('mode'), Prefs.get('step'), Prefs.get('order')]);
 
-  let regionNames = null;
-  try { regionNames = new Intl.DisplayNames(undefined, { type: 'region' }); } catch (_) { /* older browser */ }
-  const countryName = (cc) => {
-    if (!cc) return '';
-    try { return (regionNames && regionNames.of(cc)) || cc; } catch (_) { return cc; }
-  };
+  function build() {
+    if (root) return;
+    root = $('#view-timeline');
+    root.innerHTML = `<div class="toolbar"><button type="button" class="when" id="whenBtn" title="Jump to a date"><span></span>${icon('down')}</button><span class="when-event" id="whenEvent"></span><span class="spacer"></span></div>
+      <div class="stage"><div class="scroller" id="timelineScroller" tabindex="-1"></div><div class="ruler" id="ruler"></div></div>`;
+    scroller = $('#timelineScroller');
+    const bar = $('.toolbar', root);
+    build.zoom = segmented(ZOOMS, nearestZoom(), (v) => regroup({ step: Number(v) }), 'Group photos by');
+    build.zoom.id = 'zoomControl';
+    const display = segmented([['photos', 'All photos', 'timeline'], ['covers', 'One cover per group', 'album']], Prefs.get('display'), (v) => { const i = active().topIndex(); const from = active(); Prefs.set('display', v); swap(from, i); }, 'Show');
+    const options = button('View options', { ic: 'settings', cls: 'icon-btn', iconOnly: true, run: () => viewOptions(options) });
+    bar.append(build.zoom, display, options);
+    $('#whenBtn').addEventListener('click', jump);
+    grid = new PhotoGrid(scroller, { onOpen: (id, ids) => Viewer.open(id, ids, { onLeave: reveal }), header, onScroll: scrolled });
+    cards = new CardGrid(scroller, { render: cover, onScroll: scrolled });
+    ruler = new TimeRuler($('#ruler'), { onSeek: (f) => { const v = active(); scroller.scrollTop = v.offset() + f * gridHeight() - 40; } });
+    // Ctrl + wheel (or a pinch) changes the photo size around the pointer.
+    scroller.addEventListener('wheel', (e) => {
+      if (!e.ctrlKey || active() !== grid) return;
+      e.preventDefault();
+      resize(grid.rowHeight * (e.deltaY < 0 ? 1.12 : 1 / 1.12), e.clientY);
+    }, { passive: false });
+  }
+  const gridHeight = () => (active() === grid ? grid.height || 1 : cards.canvas.offsetHeight || 1);
+  function resize(h, y) { grid.setRowHeight(h, y); Prefs.set('rowHeight', grid.rowHeight); drawRuler(); }
+  const nearestZoom = () => { const s = Prefs.get('step'); return s >= 20 ? 20 : s >= 12 ? 16 : s >= 4 ? 8 : 0; };
 
-  /* -------------------------------- labels --------------------------------- */
+  function header(g) {
+    const text = el('div', 'section-text');
+    const title = button(g.title, { cls: 'section-title', title: 'Open', run: () => App.go(eventAddress(g, at())) });
+    text.append(title, el('span', 'section-sub', `${flags(g.countries)}${esc([g.title !== g.dateLabel ? g.dateLabel : '', eventFacts(g)].filter(Boolean).join(', '))}`));
+    const tools = el('div', 'section-tools');
+    const more = button(`More for ${g.title}`, { ic: 'more', cls: 'icon-btn', iconOnly: true, run: () => EventEdits.menu(more, g, at(), () => { stale(); show(); }) });
+    if (g.photoCount > 1) tools.append(button('Play slideshow', { ic: 'play', cls: 'icon-btn', iconOnly: true, run: attempt(async () => Actions.play(await eventScope(g, at()))) }));
+    if (g.isGeo) tools.append(button('Show on map', { ic: 'map', cls: 'icon-btn', iconOnly: true, run: attempt(async () => Actions.showOnMap(await eventScope(g, at()))) }));
+    tools.append(more);
+    return [text, tools];
+  }
 
-  const flagsOf = (g) => (g.countries || []).map(COUNTRY_FLAG).join(' ');
+  function cover(g) {
+    const a = el('a', 'cover');
+    a.href = `#${eventAddress(g, at())}`;
+    a.dataset.group = g.id;
+    a.append(picture(API.thumb(g.coverPhotoId, 'PREVIEW')),
+      el('span', 'cover-title', esc(g.title)),
+      el('span', 'cover-sub', `${flags(g.countries)}${esc([g.title !== g.dateLabel ? g.dateLabel : '', eventFacts(g)].filter(Boolean).join(', '))}`));
+    return a;
+  }
 
-  // Server picks the title (place in space+time, else the date range). The stats
-  // line carries whatever the title didn't.
-  function groupTitle(g) { return g.title || g.dateLabel || 'Group'; }
+  /* ---------------------------------- loading --------------------------------- */
 
-  function groupStats(g) {
-    const bits = [];
-    if (g.title !== g.dateLabel) bits.push(g.dateLabel);
-    if (g.isGeo) {
-      const days = Math.round((new Date(g.end) - new Date(g.start)) / 86400000) + 1;
-      if (days > 1) bits.push(`${days} days`);
+  async function load() {
+    const mine = ++seq;
+    const wanted = key();
+    const busy = setTimeout(() => root.classList.add('loading'), 150);
+    let d;
+    try { d = await API.layout({ q: Search.q, mode: Prefs.get('mode'), step: Prefs.get('step'), order: Prefs.get('order') }); }
+    catch (e) { if (mine === seq) toast(e.message, true); return; }
+    finally { clearTimeout(busy); if (mine === seq) root.classList.remove('loading'); }
+    if (mine !== seq) return;
+    // The same search again (after a scan or a new grouping): stay at the same photo.
+    const same = data && JSON.parse(wanted)[1] === data.q && JSON.parse(wanted)[0] === data.project;
+    const anchor = returnTo || (same ? topAnchor() : null);
+    returnTo = null;
+    d.q = Search.q;
+    d.project = API.project;
+    data = d;
+    loadedKey = wanted;
+    draw(anchor);
+  }
+  function topAnchor() {
+    if (!data || !data.ids.length) return null;
+    if (active() === grid) return grid.anchor();
+    if (scroller.scrollTop < 40) return null;
+    return { id: data.ids[firstOf(cards.topIndex())] };
+  }
+  const firstOf = (group) => { let n = 0; for (let i = 0; i < group; i++) n += data.groups[i].photoCount; return n; };
+
+  function draw(anchor) {
+    const covers = Prefs.get('display') === 'covers';
+    const old = $('.empty', scroller);
+    if (old) old.remove();
+    grid.canvas.hidden = covers || !data.total;
+    cards.canvas.hidden = !covers || !data.total;
+    $('#ruler').hidden = !data.total;
+    $('.toolbar', root).classList.toggle('bare', !data.total);
+    const sections = data.groups.map((g) => ({ ...g, count: g.photoCount }));
+    grid.setData({ ids: data.ids, shapes: data.shapes, favorites: data.favorites, sections }, { anchor: covers ? null : anchor });
+    cards.setItems(covers ? data.groups : []);
+    if (!anchor) scroller.scrollTop = 0;
+    if (covers && anchor) { const i = data.ids.indexOf(anchor.id); if (i >= 0) cards.scrollToIndex(grid.data.sections.length ? groupAt(i) : 0); }
+    if (!data.total) scroller.append(nothing());
+    drawRuler();
+    scrolled();
+  }
+  const groupAt = (index) => { let n = 0; return data.groups.findIndex((g) => { n += g.photoCount; return index < n; }); };
+
+  function nothing() {
+    if (Search.q) return emptyState({ ic: 'search', title: 'No photos match this search', text: 'Remove a word from the search box, or start again.', actions: [button('Show all photos', { cls: 'btn btn-primary', run: () => attempt(Search.apply)('') })] });
+    if (App.busy()) return emptyState({ ic: 'image', title: 'Your photos are on their way', text: 'The first ones appear here in a moment.' });
+    if (App.project.linked) return emptyState({ ic: 'folder', title: 'No photos in this folder yet', text: `Put photos into ${App.project.baseDir}, then look for changes.`, actions: [button('Look for changes', { cls: 'btn btn-primary', run: () => App.runScan(() => API.rescan()) })] });
+    return emptyState({ ic: 'image', title: 'This library is empty', text: 'Add a folder of photos. They are copied here and your originals stay where they are.', actions: [button('Add photos', { ic: 'plus', cls: 'btn btn-primary', run: () => Projects.importDialog() })] });
+  }
+
+  /** Switch between photos and covers, keeping the place. */
+  function swap(from, index) {
+    const id = from === grid ? data.ids[index] : data.ids[firstOf(Math.max(0, index))];
+    draw(scroller.scrollTop > 60 && id ? { id } : null);
+  }
+
+  /** Change the grouping; the photo at the top of the screen stays there. */
+  function regroup(change) {
+    for (const [k, v] of Object.entries(change)) Prefs.set(k, v);
+    build.zoom.set(nearestZoom());
+    load();
+  }
+
+  /* ------------------------------ where am I ------------------------------ */
+
+  function scrolled() {
+    if (!data || !data.total || root.hidden) return;
+    const covers = active() === cards;
+    const top = active().topIndex();
+    const g = covers ? data.groups[top] : data.groups[grid.sectionOf(top)];
+    if (!g) return;
+    const day = covers ? (Prefs.get('order') === 'oldest' ? g.start : g.end).slice(0, 10) : grid.dayOf(top);
+    if (scrolled.day !== day || scrolled.group !== g.id) {
+      scrolled.day = day;
+      scrolled.group = g.id;
+      $('#whenBtn span').textContent = fmtMonth(day);
+      $('#whenEvent').textContent = scroller.scrollTop > 40 && !data.calendar && !covers ? `${fmtDayLong(day)}${g.title !== g.dateLabel ? `, ${g.title}` : ''}` : '';
     }
-    bits.push(`${g.photoCount} photo${g.photoCount !== 1 ? 's' : ''}`);
-    if (g.km) bits.push(`${g.km} km`);
-    return bits.join(' · ');
+    ruler.here((scroller.scrollTop - active().offset() + hereLine(scroller)) / gridHeight());
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => { if (!Search.q && !root.hidden) Prefs.setProject('at', scroller.scrollTop > 60 ? { id: covers ? data.ids[firstOf(top)] : data.ids[top] } : null); }, 400);
   }
 
-  const titleHtml = (g) => `${flagsOf(g) ? `<span class="seg-flags">${flagsOf(g)}</span> ` : ''}${App().esc(groupTitle(g))}`;
-
-  /* ----------------------- detail route: derive stops ---------------------- */
-
-  const RAD = (d) => (d * Math.PI) / 180;
-  function haversineKm(aLat, aLon, bLat, bLon) {
-    const dLat = RAD(bLat - aLat), dLon = RAD(bLon - aLon);
-    const x = Math.sin(dLat / 2) ** 2 + Math.cos(RAD(aLat)) * Math.cos(RAD(bLat)) * Math.sin(dLon / 2) ** 2;
-    return 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(x)));
-  }
-
-  // Collapse a group's GPS photos into ordered stops for the route map / grouping.
-  function stopsFromPhotos(photos) {
-    const stops = [];
-    let cur = null;
-    for (const p of photos) {
-      if (p.latitude == null) { if (cur) cur.count++; continue; }
-      if (cur && haversineKm(p.latitude, p.longitude, cur.sLat / cur.gps, cur.sLon / cur.gps) > STOP_MERGE_KM) cur = null;
-      if (!cur) { cur = { sLat: 0, sLon: 0, gps: 0, count: 0, start: p.date_taken, end: p.date_taken, country: p.country_code, coverPhotoId: p.id }; stops.push(cur); }
-      cur.sLat += p.latitude; cur.sLon += p.longitude; cur.gps++; cur.count++;
-      cur.end = p.date_taken;
-      if (p.country_code) cur.country = p.country_code;
-    }
-    return stops.map((s) => ({ lat: s.sLat / s.gps, lon: s.sLon / s.gps, start: s.start, end: s.end, count: s.count, country: s.country, coverPhotoId: s.coverPhotoId }));
-  }
-
-  /* ------------------------------ photo groups ----------------------------- */
-
-  function stopGroups(stops, photos) {
-    let si = 0;
-    const buckets = stops.map((s) => ({ stop: s, photos: [] }));
-    for (const p of photos) {
-      while (si < stops.length - 1 && p.date_taken > stops[si].end) si++;
-      buckets[si].photos.push(p);
-    }
-    return buckets.filter((b) => b.photos.length).map((b, i) => ({
-      title: `Stop ${i + 1}${b.stop.country ? ' · ' + COUNTRY_FLAG(b.stop.country) : ''}`,
-      meta: `${App().fmtDateRange(b.stop.start, b.stop.end)} · ${b.photos.length} photos`,
-      photos: b.photos,
-    }));
-  }
-
-  function dayGroups(photos) {
+  /** Months in the order shown, with where each begins. */
+  function months() {
     const out = [];
-    let key = null, cur = null;
-    for (const p of photos) {
-      const k = p.date_taken.slice(0, 10);
-      if (k !== key) { key = k; cur = { day: p.date_taken, photos: [], cc: new Set() }; out.push(cur); }
-      cur.photos.push(p);
-      if (p.country_code) cur.cc.add(p.country_code);
-    }
-    return out.map((g) => ({
-      title: App().fmtDate(g.day),
-      meta: `${g.photos.length} photos${g.cc.size ? ' · ' + [...g.cc].map(COUNTRY_FLAG).join(' ') : ''}`,
-      photos: g.photos,
-    }));
-  }
-
-  // Space+time groups that actually moved split into stops; everything else by day.
-  function groupsFor(g, photos) {
-    if (mode === 'spacetime' && g.isGeo) {
-      const stops = stopsFromPhotos(photos);
-      if (stops.length > 1) return stopGroups(stops, photos);
-    }
-    return dayGroups(photos);
-  }
-
-  function groupEls(blocks) {
-    return blocks.map((b) => {
-      const grp = el('div', 'day-group');
-      grp.appendChild(el('div', 'day-header', `<h2>${App().esc(b.title)}</h2><span class="day-meta">${App().esc(b.meta)}</span>`));
-      const ph = el('div', 'day-photos');
-      for (const p of b.photos) ph.appendChild(App().tile(p));
-      grp.appendChild(ph);
-      return grp;
+    let i = 0;
+    data.groups.forEach((g, gi) => {
+      for (const [day, n] of g.days) {
+        const month = day.slice(0, 7);
+        const last = out[out.length - 1];
+        if (last && last.month === month) last.count += n; else out.push({ month, count: n, index: i, group: gi });
+        i += n;
+      }
     });
+    return out;
+  }
+  function drawRuler() {
+    if (!data.total) return;
+    const covers = active() === cards;
+    ruler.set(months().map((m) => ({ ...m, y: covers ? cards.yOf(m.group) : grid.yOf(m.index) })), gridHeight());
   }
 
-  function renderBlocks(host, blocks) {
-    host.innerHTML = '';
-    for (const e of groupEls(blocks)) host.appendChild(e);
-  }
-
-  function bindLightboxList(photos) {
-    const st = App().state;
-    st.photos = photos;
-    st.byId = new Map(photos.map((p) => [p.id, p]));
-    st.done = true;
-    st.cursor = null;
-  }
-
-  /* ----------------------------- cards (rail) ------------------------------ */
-
-  function railCard(g, i) {
-    const card = el('div', 'seg-card ' + (mode === 'spacetime' && g.isGeo ? 'seg-trip' : 'seg-period'));
-    card.dataset.id = g.id;
-
-    const cover = el('div', 'seg-cover');
-    const img = el('img');
-    img.loading = 'lazy';
-    img.src = API.thumb(g.coverPhotoId, 'PREVIEW');
-    img.addEventListener('load', () => img.classList.add('loaded'));
-    cover.appendChild(img);
-    if (g.isGeo && g.km) cover.appendChild(el('span', 'seg-kind', `${g.km} KM`));
-
-    const body = el('div', 'seg-body');
-    body.appendChild(el('h3', 'seg-title', titleHtml(g)));
-    body.appendChild(el('div', 'seg-stats', App().esc(groupStats(g))));
-
-    const strip = el('div', 'seg-strip');
-    for (const id of (g.previewIds || [])) {
-      const t = el('img'); t.loading = 'lazy'; t.src = API.thumb(id, 'MICRO');
-      strip.appendChild(t);
-    }
-    body.appendChild(strip);
-
-    card.appendChild(cover);
-    card.appendChild(body);
-    card.addEventListener('click', () => openGroup(i));
-    return card;
-  }
-
-  function renderRail() {
-    const host = $('#segRail');
-    host.innerHTML = '';
-    $('#segEmpty').classList.toggle('hidden', groups.length > 0);
-    groups.forEach((g, i) => host.appendChild(railCard(g, i)));
-  }
-
-  /* ------------------------- spine (continuous) ---------------------------- */
-
-  function renderWhole() {
-    const host = $('#wholeBody');
-    host.innerHTML = '';
-    if (!wholeGroups.length) {
-      host.appendChild(el('div', 'empty-state', '<p>No photos yet.</p><p class="muted">Use <strong>＋ Import photos</strong> to build your timeline.</p>'));
-      return;
-    }
-    const asc = wholeGroups.slice().reverse(); // oldest → newest
-    const all = [];
-    asc.forEach((g) => g.photos.forEach((p) => all.push(p)));
-    bindLightboxList(all);
-
-    for (const g of asc) {
-      const i = groups.findIndex((c) => c.id === g.id);
-      const section = el('div', 'whole-seg' + (mode === 'spacetime' && g.isGeo ? ' is-trip' : ''));
-      const banner = el('div', 'whole-banner');
-      banner.appendChild(el('div', 'wb-info',
-        `<h3 class="wb-title">${titleHtml(g)}</h3><div class="wb-stats">${App().esc(groupStats(g))}</div>`));
-      const open = el('button', 'btn btn-sm wb-open', 'Open ›');
-      open.addEventListener('click', (e) => { e.stopPropagation(); if (i >= 0) openGroup(i); });
-      banner.appendChild(open);
-      section.appendChild(banner);
-      for (const e of groupEls(groupsFor(g, g.photos))) section.appendChild(e);
-      host.appendChild(section);
-    }
-    host.scrollTop = 0;
-  }
-
-  /* -------------------------------- detail --------------------------------- */
-
-  function renderHeader(g, i) {
-    const head = $('#segDetailHeader');
-    head.innerHTML = `
-      <div class="sd-top">
-        <button class="btn btn-sm" id="sdBack">‹ All groups</button>
-        <div class="sd-nav">
-          <button class="btn btn-sm" id="sdPrev" ${i <= 0 ? 'disabled' : ''}>‹ Newer</button>
-          <button class="btn btn-sm" id="sdNext" ${i >= groups.length - 1 ? 'disabled' : ''}>Older ›</button>
-        </div>
-      </div>
-      <div class="sd-headline">
-        <h2><span class="sd-flags">${flagsOf(g)}</span> ${App().esc(groupTitle(g))}</h2>
-        <div class="sd-sub">${App().esc(groupStats(g))}</div>
-      </div>`;
-    $('#sdBack').addEventListener('click', backToOverview);
-    const prev = $('#sdPrev'), next = $('#sdNext');
-    if (prev && !prev.disabled) prev.addEventListener('click', () => openGroup(i - 1));
-    if (next && !next.disabled) next.addEventListener('click', () => openGroup(i + 1));
-  }
-
-  function renderMap(photos) {
-    if (sdMap) { sdMap.remove(); sdMap = null; }
-    const stops = (mode === 'spacetime' || photos.some((p) => p.latitude != null)) ? stopsFromPhotos(photos) : [];
-    const side = $('#segDetailSide');
-    const isRoute = !!(stops.length && window.L);
-    side.classList.toggle('hidden', !isRoute);
-    $('#sdResizer').classList.toggle('hidden', !isRoute);
-    if (!isRoute) return;
-    applySideWidth();
-    const host = $('#sdMap');
-    if (!host) return;
-    sdMap = L.map(host, { attributionControl: false });
-    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', { maxZoom: 18 }).addTo(sdMap);
-    const pts = stops.map((s) => [s.lat, s.lon]);
-    if (pts.length >= 2) L.polyline(pts, { color: '#1a73e8', weight: 3, opacity: 0.85 }).addTo(sdMap);
-    stops.forEach((s, idx) => {
-      const icon = L.divIcon({ className: 'stop-marker', html: `<span>${idx + 1}</span>`, iconSize: [26, 26], iconAnchor: [13, 13] });
-      const m = L.marker([s.lat, s.lon], { icon }).addTo(sdMap);
-      m.bindTooltip(`Stop ${idx + 1} · ${App().fmtDateRange(s.start, s.end)} · ${s.count} photos`, { direction: 'top' });
-      m.on('click', () => App().openLightbox(s.coverPhotoId));
-    });
-    setTimeout(() => {
-      sdMap.invalidateSize();
-      if (pts.length === 1) sdMap.setView(pts[0], 11);
-      else sdMap.fitBounds(pts, { padding: [30, 30], maxZoom: 12 });
-    }, 60);
-  }
-
-  async function openGroup(i) {
-    if (i < 0 || i >= groups.length) return;
-    const g = groups[i];
-    curIndex = i;
-    view = 'detail';
-    let data;
-    try { data = await API.groupPhotos(mode, step, g.id); } catch (e) { App().toast(e.message, true); return; }
-    const photos = data.photos || [];
-    bindLightboxList(photos);
-    renderHeader(g, i);
-    renderBlocks($('#segDetailBody'), groupsFor(g, photos));
-    renderMap(photos);
-    panes('detail');
-    $('#segDetailBody').scrollTop = 0;
-  }
-
-  function backToOverview() {
-    if (sdMap) { sdMap.remove(); sdMap = null; }
-    curIndex = -1;
-    enterOverview(false);
-  }
-
-  /* ------------------------------ pane control ----------------------------- */
-
-  function panes(active) {
-    $('#momentsRail').classList.toggle('hidden', active !== 'rail');
-    $('#momentsWhole').classList.toggle('hidden', active !== 'whole');
-    $('#momentsDetail').classList.toggle('hidden', active !== 'detail');
-    $('#momentsGrid').classList.toggle('hidden', active !== 'grid');
-    $('#momentsToolbar').classList.toggle('hidden', !(active === 'rail' || active === 'whole'));
-  }
-
-  function setDisplayToggle(active) {
-    document.querySelectorAll('#viewToggle .seg-toggle-btn')
-      .forEach((b) => b.classList.toggle('active', b.dataset.viewMode === active));
-    const hint = $('#momentsHint');
-    if (hint) hint.textContent = `${groups.length} group${groups.length !== 1 ? 's' : ''} · ${total} photos · ${tierName}`;
-  }
-
-  function setModeToggle() {
-    document.querySelectorAll('#modeToggle .seg-toggle-btn')
-      .forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
-  }
-
-  /* ------------------------------ tier ticks ------------------------------- */
-
-  function nearestTier(s) {
-    const x = (s / steps) * (tiers.length - 1);
-    return tiers[Math.round(x)];
-  }
-
-  function renderTicks() {
-    const host = $('#granTicks');
-    if (!host) return;
-    host.innerHTML = '';
-    tiers.forEach((name, idx) => {
-      const t = el('span', 'gran-tick', App().esc(name));
-      t.style.left = `${(idx / (tiers.length - 1)) * 100}%`;
-      host.appendChild(t);
-    });
-  }
-
-  function syncTierLabel() {
-    tierName = nearestTier(step);
-    const lbl = $('#granTier');
-    if (lbl) lbl.textContent = tierName;
-  }
-
-  /* -------------------------------- wiring --------------------------------- */
-
-  function wireToolbar() {
-    if (wired) return;
-    wired = true;
-
-    document.querySelectorAll('#modeToggle .seg-toggle-btn').forEach((b) => {
-      b.addEventListener('click', () => { if (mode !== b.dataset.mode) { mode = b.dataset.mode; setModeToggle(); reloadGroups(); } });
-    });
-    document.querySelectorAll('#viewToggle .seg-toggle-btn').forEach((b) => {
-      b.addEventListener('click', () => { display = b.dataset.viewMode; enterOverview(false); });
-    });
-
-    const slider = $('#granSlider');
-    if (slider) {
-      slider.max = String(steps);
-      slider.value = String(step);
-      slider.addEventListener('input', () => { step = Number(slider.value); syncTierLabel(); });
-      slider.addEventListener('change', () => { step = Number(slider.value); reloadGroups(); });
-    }
-    const kw = $('#kwBtn');
-    if (kw) kw.addEventListener('click', () => { if (window.Keywords) window.Keywords.toggle(); });
-
-    renderTicks();
-    syncTierLabel();
-  }
-
-  function applySideWidth() {
-    const side = $('#segDetailSide');
-    const w = parseInt(localStorage.getItem(SIDE_W_KEY), 10);
-    side.style.flexBasis = w >= 280 ? w + 'px' : '';
-  }
-
-  function wireResizer() {
-    if (resizerWired) return;
-    const rz = $('#sdResizer');
-    const side = $('#segDetailSide');
-    if (!rz || !side) return;
-    resizerWired = true;
-    let startX = 0, startW = 0, dragging = false;
-    const onMove = (e) => {
-      if (!dragging) return;
-      const splitW = $('#segDetailSplit').getBoundingClientRect().width;
-      const maxW = Math.max(320, splitW - 420);
-      const w = Math.max(280, Math.min(maxW, startW - (e.clientX - startX)));
-      side.style.flexBasis = w + 'px';
-      if (sdMap) sdMap.invalidateSize({ animate: false });
+  /** The date menu: years on the left, their months on the right. */
+  function jump() {
+    if (!data || !data.total) return;
+    const all = new Map();
+    for (const m of months()) { const old = all.get(m.month); if (old) old.count += m.count; else all.set(m.month, { ...m }); }
+    const years = [...new Set([...all.keys()].map((m) => m.slice(0, 4)))].sort().reverse();
+    const box = el('div', 'jump', '<div class="jump-years"></div><div class="jump-months"></div>');
+    const p = popup($('#whenBtn'), box, { align: 'start' });
+    if (!p) return;
+    const showYear = (year) => {
+      for (const b of $('.jump-years', box).children) b.setAttribute('aria-pressed', String(b.textContent === year));
+      const host = $('.jump-months', box);
+      host.innerHTML = '';
+      for (let i = 1; i <= 12; i++) {
+        const m = all.get(`${year}-${String(i).padStart(2, '0')}`);
+        const b = button(fmtMonthOnly(`2024-${String(i).padStart(2, '0')}-01`), { cls: 'jump-month', title: m ? photosText(m.count) : 'No photos', run: () => { p.hidePopover(); goTo(m); } });
+        b.disabled = !m;
+        if (m) b.append(el('small', '', num(m.count)));
+        host.append(b);
+      }
     };
-    const onUp = (e) => {
-      if (!dragging) return;
-      dragging = false;
-      rz.classList.remove('dragging');
-      document.body.style.userSelect = '';
-      try { rz.releasePointerCapture(e.pointerId); } catch (_) { /* already released */ }
-      localStorage.setItem(SIDE_W_KEY, String(parseInt(side.style.flexBasis, 10) || ''));
-      if (sdMap) setTimeout(() => sdMap.invalidateSize(), 50);
+    $('.jump-years', box).append(...years.map((y) => button(y, { cls: 'jump-year', run: () => showYear(y) })));
+    const now = (scrolled.day || years[0]).slice(0, 4);
+    showYear(years.includes(now) ? now : years[0]);
+    p.place();
+    const on = $('.jump-years [aria-pressed="true"]', box);
+    on.scrollIntoView({ block: 'nearest' });
+    on.focus();
+  }
+  function goTo(m) {
+    if (active() === cards) cards.scrollToIndex(m.group); else grid.scrollToIndex(m.index);
+  }
+
+  function viewOptions(anchor) {
+    const box = el('div', 'options');
+    const line = (label, control) => { const r = el('div', 'option', `<span>${label}</span>`); r.append(control); box.append(r); };
+    const slider = (min, max, step, value, label, onInput) => {
+      const s = el('input');
+      Object.assign(s, { type: 'range', min, max, step, value });
+      s.setAttribute('aria-label', label);
+      s.addEventListener('input', () => onInput(Number(s.value)));
+      return s;
     };
-    rz.addEventListener('pointerdown', (e) => {
-      dragging = true; startX = e.clientX; startW = side.getBoundingClientRect().width;
-      rz.classList.add('dragging'); document.body.style.userSelect = 'none';
-      rz.setPointerCapture(e.pointerId); e.preventDefault();
-    });
-    rz.addEventListener('pointermove', onMove);
-    rz.addEventListener('pointerup', onUp);
-    rz.addEventListener('dblclick', () => {
-      localStorage.removeItem(SIDE_W_KEY);
-      side.style.flexBasis = '';
-      if (sdMap) setTimeout(() => sdMap.invalidateSize(), 50);
-    });
+    line('Photo size', slider(90, 360, 10, grid.rowHeight, 'Photo size', (v) => resize(v)));
+    let wait = 0;
+    line('Group size', slider(0, 24, 1, Prefs.get('step'), 'Group size', (v) => { clearTimeout(wait); wait = setTimeout(() => regroup({ step: v }), 120); }));
+    line('Order', segmented([['newest', 'Newest first'], ['oldest', 'Oldest first']], Prefs.get('order'), (v) => { Prefs.set('order', v); data.q = null; load(); }, 'Order'));
+    line('New group when', segmented([['time', 'Time passes'], ['spacetime', 'Time or place changes']], Prefs.get('mode'), (v) => regroup({ mode: v }), 'Start a new group when'));
+    popup(anchor, box);
   }
 
-  /* -------------------------------- loaders -------------------------------- */
+  /* ----------------------------------- view ----------------------------------- */
 
-  async function loadCards() {
-    const seq = ++loadSeq;
-    try {
-      const r = await API.groups(mode, step);
-      if (seq !== loadSeq) return false; // a newer load superseded this one
-      groups = r.groups || [];
-      total = r.total || groups.reduce((a, g) => a + g.photoCount, 0);
-      steps = r.steps || steps;
-      tiers = (r.tiers && r.tiers.length) ? r.tiers : tiers;
-      tierName = (r.scale && r.scale.tier) || nearestTier(step);
-      const slider = $('#granSlider');
-      if (slider) slider.max = String(steps);
-      renderTicks();
-      return true;
-    } catch (e) { App().toast(e.message, true); return false; }
-  }
-
-  async function loadWhole() {
-    const seq = loadSeq;
-    try {
-      const r = await API.groups(mode, step, null, true);
-      if (seq !== loadSeq) return false;
-      wholeGroups = r.groups || [];
-      return true;
-    } catch (e) { App().toast(e.message, true); return false; }
-  }
-
-  function enterGrid(reload) {
-    view = 'grid';
-    if (sdMap) { sdMap.remove(); sdMap = null; }
-    panes('grid');
-    if (reload || !gridLoaded) { App().resetTimeline(); gridLoaded = true; }
-  }
-
-  async function enterOverview(forceReload) {
-    if (forceReload || !groups.length) { if (!await loadCards()) return; }
-    const ov = display || (total <= WHOLE_MAX ? 'whole' : 'grouped');
-    if (ov === 'whole') {
-      if (!await loadWhole()) return;
-      view = 'whole';
-      renderWhole();
-      setDisplayToggle('whole');
-      panes('whole');
-    } else {
-      view = 'rail';
-      renderRail();
-      setDisplayToggle('grouped');
-      panes('rail');
-    }
-    setModeToggle();
-  }
-
-  // Mode/scale changed: refetch cards (and the spine if shown) at the new setting.
-  async function reloadGroups() {
-    if (!await loadCards()) return;
-    wholeGroups = [];
-    await enterOverview(false);
-  }
-
-  /* -------------------------------- public --------------------------------- */
-
+  function stale() { loadedKey = null; }
+  function reveal(id) { if (active() !== grid) return; const i = grid.indexOf(id); if (i >= 0) grid.setFocus(i); }
   function show() {
-    wireToolbar();
-    wireResizer();
-    if (App().hasActiveFilter()) return enterGrid(false);
-    if (view === 'detail' && curIndex >= 0) return panes('detail');
-    enterOverview(false);
+    build();
+    if (!data || data.project !== API.project) returnTo = Search.q ? null : Prefs.project('at', null);
+    if (loadedKey !== key()) load(); else if (show.top !== undefined) scroller.scrollTop = show.top;
+  }
+  return {
+    show,
+    hide() { if (scroller) show.top = scroller.scrollTop; },
+    refresh() { stale(); if (App.view === 'timeline') show(); },
+    setFavorite(ids, on) { if (!grid) return; grid.setFavorite(ids, on); if (Search.tokens.some((t) => t.type === 'favorite')) { stale(); if (App.view === 'timeline') load(); } },
+    ids: () => (data ? data.ids : []),
+    stale,
+    get grid() { return grid; },
+  };
+})();
+
+/* ------------------------------ One trip or event ------------------------------ */
+
+const EventPage = (function () {
+  let root;
+  let grid;
+  let map = null;
+  let layer = null;
+  let g = null;
+  let where = null; // { mode, step, calendar }
+  let id = null;
+  let seq = 0;
+  let current = null;
+
+  function build() {
+    if (root) return;
+    root = $('#view-event');
+    root.innerHTML = `<div class="event-main scroller" id="eventScroller" tabindex="-1"><header class="event-head"></header></div>
+      <aside class="event-map" id="eventMap"><div class="event-map-canvas"></div></aside>`;
+    grid = new PhotoGrid($('#eventScroller'), { onOpen: (photo, ids) => Viewer.open(photo, ids, { onLeave: (last) => { const i = grid.indexOf(last); if (i >= 0) grid.setFocus(i); } }) });
   }
 
-  function invalidate() {
-    wireToolbar();
-    groups = [];
-    wholeGroups = [];
-    gridLoaded = false;
-    curIndex = -1;
-    if (App().state.view !== 'moments') return; // lazy — show() reloads on next visit
-    if (App().hasActiveFilter()) enterGrid(true);
-    else enterOverview(true);
+  async function load() {
+    const mine = ++seq;
+    let d;
+    try { d = await API.layout({ mode: where.mode, step: where.step, group: id, order: 'oldest' }); }
+    catch (e) { toast(e.message, true); return; }
+    if (mine !== seq) return;
+    const same = current === id && g;
+    [g] = d.groups;
+    if (!g) { App.go('timeline'); return; }
+    where.calendar = d.calendar;
+    id = g.id;
+    current = id;
+    history.replaceState(null, '', `#${eventAddress(g, where)}`);
+    head();
+    grid.setData({ ids: d.ids, shapes: d.shapes, favorites: d.favorites, sections: [{ count: d.ids.length, days: g.days }] }, { anchor: same ? grid.anchor() : null });
+    if (!same) $('#eventScroller').scrollTop = 0;
+    drawMap(d.ids, mine);
   }
 
-  return { show, invalidate };
+  function head() {
+    const h = $('.event-head', root);
+    const scope = () => ({ ids: grid.data.ids, title: g.title });
+    h.innerHTML = `<p class="event-date">${flags(g.countries)}${esc(g.title !== g.dateLabel ? g.dateLabel : (g.countries || []).map(COUNTRY_NAME).join(', '))}</p>`;
+    const back = button('Timeline', { ic: 'left', cls: 'back', run: () => App.go('timeline') });
+    const title = button(g.title, { cls: 'event-title', title: 'Rename', run: attempt(() => EventEdits.rename(g, where, load)) });
+    title.id = 'eventTitle';
+    const row = el('div', 'row');
+    const reload = () => { Timeline.stale(); load(); };
+    const more = button('More', { ic: 'more', cls: 'icon-btn', iconOnly: true, run: () => EventEdits.menu(more, g, where, reload, [
+      { label: 'Choose a cover…', ic: 'image', run: () => pickPhoto('Choose a cover', attempt(async (photo) => { await API.post('/api/events/update', { photoId: photo, coverPhotoId: photo, ...where }); toast('Cover changed'); reload(); })) },
+      where.calendar ? null : { label: 'Split into two events…', ic: 'split', disabled: g.photoCount < 2, run: () => pickPhoto('Choose the photo that starts the new event', attempt(async (photo) => { await API.post('/api/events/split', { photoId: photo, ...where }); toast('Event split'); reload(); }), true) },
+    ]) });
+    more.id = 'eventMore';
+    row.append(
+      button('Play slideshow', { ic: 'play', cls: 'btn btn-primary', run: () => Actions.play(scope()) }),
+      button('Create video', { ic: 'video', run: () => Actions.makeVideo(scope()) }));
+    if (g.isGeo) row.append(button(g.km >= 1 ? 'Explore route' : 'Show on map', { ic: g.km >= 1 ? 'route' : 'map', run: () => Actions.showOnMap(scope()) }));
+    row.append(button('Select all', { ic: 'check', run: () => Selection.set(grid.data.ids) }), more);
+    h.prepend(back, title);
+    h.append(row, el('p', 'muted event-facts', eventFacts(g)));
+    if (g.isGeo) row.append(el('span', 'spacer'), button(Prefs.get('eventMap') ? 'Hide map' : 'Show map', { cls: 'link map-toggle', run: () => { Prefs.set('eventMap', !Prefs.get('eventMap')); head(); drawMap(grid.data.ids, seq); } }));
+  }
+
+  /** Let the user pick one photo of this event. */
+  function pickPhoto(title, done, notFirst = false) {
+    const body = el('div', 'pick-grid');
+    const d = dialog({ title, cls: 'wide', body });
+    grid.data.ids.slice(notFirst ? 1 : 0, 600).forEach((photo, i) => {
+      const b = button(`Photo ${i + 1}`, { cls: 'pick', iconOnly: true, run: () => { d.close(); done(photo); } });
+      b.append(picture(API.thumb(photo)));
+      $('img', b).loading = 'lazy';
+      body.append(b);
+    });
+  }
+
+  async function drawMap(ids, mine) {
+    const on = g.isGeo && Prefs.get('eventMap');
+    $('#eventMap').hidden = !on;
+    if (!on) return;
+    let r;
+    let geo;
+    try { [r, geo] = await Promise.all([API.post('/api/routes', { ids }), API.post('/api/geo/index', { ids })]); } catch (_) { return; }
+    if (mine !== seq || root.hidden) return;
+    if (!map) { map = makeMap($('.event-map-canvas', root)); layer = L.layerGroup().addTo(map); }
+    map.invalidateSize();
+    layer.clearLayers();
+    for (const t of r.tracks) L.polyline(t.line, { color: cssColor('--accent-strong'), weight: 3, opacity: 0.85 }).addTo(layer);
+    geo.ids.forEach((photo, i) => L.circleMarker([geo.lats[i], geo.lons[i]], { radius: 5, color: '#fff', weight: 1.5, fillColor: cssColor('--accent-strong'), fillOpacity: 1 })
+      .on('click', () => Viewer.open(photo, grid.data.ids)).addTo(layer));
+    if (geo.ids.length) map.fitBounds(geo.ids.map((_, i) => [geo.lats[i], geo.lons[i]]), { padding: [36, 36], maxZoom: 13, animate: false });
+  }
+
+  return {
+    show(newId, mode, step) {
+      build();
+      if (newId === id && where && where.mode === mode && where.step === Number(step) && grid.data.ids.length && !EventPage.dirty) { if (map) map.invalidateSize(); return; }
+      EventPage.dirty = false;
+      if (newId !== id) grid.setData({ ids: [], shapes: [], sections: [] });
+      id = newId;
+      where = { mode: mode === 'spacetime' ? mode : 'time', step: Number(step) || 0 };
+      load();
+    },
+    hide() { seq++; },
+    refresh() { EventPage.dirty = true; if (App.view === 'event') { EventPage.dirty = false; load(); } },
+    setFavorite(ids, on) { if (grid) grid.setFavorite(ids, on); },
+    ids: () => (grid ? grid.data.ids : []),
+  };
 })();
