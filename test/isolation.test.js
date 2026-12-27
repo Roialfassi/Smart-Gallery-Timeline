@@ -32,3 +32,9 @@ test('discover never crosses into a nested project (hard isolation boundary)', a
   const found = (await discover(parent)).map((f) => path.basename(f.path));
   assert.deepStrictEqual(found, ['parent.jpg'], 'only the parent photo, never the nested project');
 });
+
+// Close the catalog first: Windows can't delete an open file.
+require('node:test').after(() => {
+  require('../src/db/database').closeDb();
+  fs.rmSync(TMP, { recursive: true, force: true });
+});

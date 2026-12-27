@@ -1,234 +1,193 @@
 'use strict';
 
-/* Map & Journeys view (Phase 2). Plots geotagged photos + journey polylines.
- *
- * Map Focus mode: clicking a photo marker doesn't open the full-screen lightbox
- * (which would force a modal over the map). Instead the live map shrinks into the
- * right rail and the photo blows up beside it, with the map gliding (flyTo) between
- * markers as you page through — so the photo's location stays in view. The filter
- * sidebar collapses for the duration. "‹ Back to map" / Esc reverse it all. */
+/*
+ * The map. Photos are gathered into thumbnails per patch of screen, computed here from
+ * two lists of coordinates, so only what is in view is ever drawn. Clicking a photo
+ * opens it beside the map, which follows along while paging ("focus").
+ */
 
-window.MapView = (function () {
+const TILES = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}';
+const cssColor = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+/** A Leaflet map with the street tiles; without internet the photos still show on a plain ground. */
+function makeMap(host, options = {}) {
+  const map = L.map(host, { worldCopyJump: true, preferCanvas: true, zoomControl: false, minZoom: 2, ...options }).setView([25, 10], 2);
+  L.tileLayer(TILES, { maxZoom: 18, attribution: 'Tiles © Esri' }).addTo(map);
+  map.attributionControl.setPrefix(false);
+  return map;
+}
+
+const MapView = (function () {
+  const CELL = 76;
+  let root;
   let map = null;
-  let trackLayer = null;   // plain layer group: journey polylines
-  let clusterLayer = null; // markercluster group: photo markers (co-located photos group + spiderfy)
-  let photoIcon = null;
-  let needsLoad = true;
+  let markers = null;
+  let routes = null;
+  let data = null; // { ids, x, y, lats, lons } with x/y as web-mercator 0..1
+  let dirty = true;
+  let seq = 0;
+  let showing = new Map();
+  let focus = -1; // index of the photo open beside the map
+  let before = null;
 
-  let geoPhotos = [];      // ordered geotagged photos (drives focus prev/next + flyTo)
-  let focused = false;
-  let curIndex = -1;
-  let savedView = null;    // map center/zoom captured before focusing, restored on exit
-
-  const $ = (s) => document.querySelector(s);
-
-  const qs = (base, filters) => {
-    const p = new URLSearchParams(Object.entries(filters).filter(([, v]) => v != null && v !== ''));
-    const s = p.toString();
-    return s ? `${base}?${s}` : base;
-  };
-
-  function ensure() {
-    if (map) return;
-    map = L.map('leafletMap', { worldCopyJump: true }).setView([25, 10], 2);
-    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
-      maxZoom: 19, attribution: 'Tiles © Esri',
-    }).addTo(map);
-    // A divIcon (not circleMarker) so markercluster can group/spiderfy reliably. Anchored at
-    // its centre so the dot sits exactly on the geo point.
-    photoIcon = L.divIcon({
-      className: 'photo-dot',
-      html: '<span style="display:block;width:12px;height:12px;border-radius:50%;background:#1a73e8;border:1px solid #fff;box-shadow:0 0 2px rgba(0,0,0,.45)"></span>',
-      iconSize: [12, 12],
-      iconAnchor: [6, 6],
-    });
-    trackLayer = L.layerGroup().addTo(map);
-    clusterLayer = L.markerClusterGroup({
-      maxClusterRadius: 45,
-      showCoverageOnHover: false,
-      spiderfyOnMaxZoom: true,
-    }).addTo(map);
-  }
-
-  async function refresh() {
-    ensure();
-    exitFocus(true); // a filter change resets out of focus and re-fits the markers
-    trackLayer.clearLayers();
-    clusterLayer.clearLayers();
-    const filters = { ...GalleryApp.state.filters };
-    let geo, jr;
-    try {
-      [geo, jr] = await Promise.all([
-        API.get(qs('/api/geo', filters)),
-        API.get(qs('/api/journeys', filters)),
-      ]);
-    } catch (e) { GalleryApp.toast(e.message, true); return; }
-
-    geoPhotos = geo.photos || [];
-    const showJourney = $('#journeyToggle').checked;
-    const bounds = [];
-
-    if (showJourney) {
-      jr.tracks.forEach((t, i) => {
-        const latlngs = t.points.map((p) => [p.lat, p.lon]);
-        const hue = (i * 67) % 360;
-        L.polyline(latlngs, { color: `hsl(${hue},85%,62%)`, weight: 3, opacity: 0.85 }).addTo(trackLayer);
-      });
-    }
-
-    const markers = [];
-    geoPhotos.forEach((p, i) => {
-      bounds.push([p.latitude, p.longitude]);
-      const m = L.marker([p.latitude, p.longitude], { icon: photoIcon });
-      const date = new Date(p.date_taken).toISOString().slice(0, 10);
-      m.bindTooltip(`${date} · ${p.country_code || ''}`, { direction: 'top' });
-      m.on('click', () => enterFocus(i)); // open this photo in the side-by-side focus view
-      markers.push(m);
-    });
-    clusterLayer.addLayers(markers);
-
-    if (bounds.length) map.fitBounds(bounds, { padding: [40, 40], maxZoom: 12 });
-    $('#mapInfo').textContent =
-      `${jr.stats.photos} photos · ${jr.stats.segments} journeys · ${jr.stats.standalone} stops · ${jr.stats.totalKm} km tracked`;
-    needsLoad = false;
-  }
-
-  /* ------------------------------- focus mode ------------------------------- */
-
-  // Keep Leaflet's canvas in sync while the surrounding flex box animates. Calls
-  // invalidateSize on each frame for `ms` so tiles fill the growing/shrinking pane
-  // instead of snapping at the end of the CSS transition.
-  function pumpResize(ms) {
-    if (!map) return;
-    const t0 = performance.now();
-    (function tick() {
-      if (!map) return;
-      map.invalidateSize({ animate: false });
-      if (performance.now() - t0 < ms) requestAnimationFrame(tick);
-    })();
-  }
-
-  function enterFocus(i) {
-    if (i < 0 || i >= geoPhotos.length) return;
-    if (!focused) savedView = { center: map.getCenter(), zoom: map.getZoom() };
-    focused = true;
-    curIndex = i;
-    $('#view-map').classList.add('focused');
-    $('.layout').classList.add('map-focus');
-    pumpResize(480);
-    renderFocusPhoto(geoPhotos[i]);
-  }
-
-  function navFocus(delta) {
-    if (!focused) return;
-    const i = Math.max(0, Math.min(geoPhotos.length - 1, curIndex + delta));
-    if (i === curIndex) return;
-    curIndex = i;
-    renderFocusPhoto(geoPhotos[i]);
-  }
-
-  function renderFocusPhoto(p) {
-    const img = $('#mfImage');
-    img.classList.remove('loaded');
-    img.onload = () => img.classList.add('loaded');
-    img.src = API.original(p.id);
-    if (img.complete && img.naturalWidth) img.classList.add('loaded'); // already cached → onload won't refire
-
-    const date = p.date_taken ? new Date(p.date_taken).toISOString().slice(0, 10) : '';
-    $('#mfCaption').innerHTML =
-      `<strong>${esc(p.file_name)}</strong><span>${date}${p.country_code ? ' · ' + COUNTRY_FLAG(p.country_code) + ' ' + esc(p.country_code) : ''}</span>`;
-    $('#mfPrev').disabled = curIndex <= 0;
-    $('#mfNext').disabled = curIndex >= geoPhotos.length - 1;
-
-    // Glide the map to this photo's marker (same easing as the slideshow).
-    map.flyTo([p.latitude, p.longitude], Math.max(map.getZoom(), 13), { duration: 1.0, easeLinearity: 0.25 });
-
-    renderMeta(p);            // instant render from the geo row…
-    loadMetaDetail(p.id);     // …then enrich with full EXIF once it arrives
-  }
-
-  function renderMeta(d) {
-    const gps = d.latitude != null ? `${d.latitude.toFixed(5)}, ${d.longitude.toFixed(5)}` : '—';
-    const camera = esc([d.camera_make, d.camera_model].filter(Boolean).join(' ')) || '—';
-    const host = $('#mfMeta');
-    host.innerHTML = `
-      <h3>${esc(d.file_name)}</h3>
-      <div class="mf-sub">${esc(d.folder_name || '')}</div>
-      <div class="meta-row"><span class="k">Date taken</span><span class="v">${d.date_taken ? GalleryApp.fmtDate(d.date_taken) + ' · ' + GalleryApp.fmtTime(d.date_taken) : '—'}</span></div>
-      <div class="meta-row"><span class="k">Country</span><span class="v">${d.country_code ? COUNTRY_FLAG(d.country_code) + ' ' + esc(d.country_code) : '—'}</span></div>
-      <div class="meta-row"><span class="k">GPS</span><span class="v">${gps}</span></div>
-      <div class="meta-row"><span class="k">Camera</span><span class="v">${camera}</span></div>
-      <div class="meta-row"><span class="k">Dimensions</span><span class="v">${d.width || '?'} × ${d.height || '?'}</span></div>
-      <div class="mf-open"><button class="btn btn-sm" id="mfOpenLb">Open full view ›</button></div>`;
-    const open = $('#mfOpenLb');
-    if (open) open.addEventListener('click', () => openInLightbox(d.id));
-  }
-
-  async function loadMetaDetail(id) {
-    try {
-      const d = await API.photo(id);
-      // Ignore if the user paged on while this was in flight.
-      if (focused && geoPhotos[curIndex] && geoPhotos[curIndex].id === id) renderMeta(d);
-    } catch (_) { /* keep the geo-row render */ }
-  }
-
-  // Hand off to the full lightbox (tagging, recommendations) with prev/next bound
-  // to the geo list so navigation there matches the map.
-  function openInLightbox(id) {
-    const st = GalleryApp.state;
-    st.photos = geoPhotos.slice();
-    st.byId = new Map(geoPhotos.map((x) => [x.id, x]));
-    st.done = true; st.cursor = null;
-    GalleryApp.openLightbox(id);
-  }
-
-  function exitFocus(immediate) {
-    if (!focused && !$('#view-map').classList.contains('focused')) { if (immediate) pumpResize(0); return; }
-    focused = false;
-    curIndex = -1;
-    $('#view-map').classList.remove('focused');
-    $('.layout').classList.remove('map-focus');
-    const img = $('#mfImage');
-    if (img) { img.removeAttribute('src'); img.classList.remove('loaded'); }
-    pumpResize(immediate ? 0 : 480);
-    if (!immediate && savedView) map.flyTo(savedView.center, savedView.zoom, { duration: 0.8 });
-  }
-
-  /* --------------------------------- public -------------------------------- */
-
-  function show() {
-    ensure();
-    setTimeout(() => map.invalidateSize(), 60);
-    if (needsLoad) refresh();
-  }
-  function invalidate() {
-    needsLoad = true;
-    if (GalleryApp.state.view === 'map') refresh();
-  }
-  // Called when switching away from the map so the collapsed sidebar is restored.
-  function blur() { exitFocus(true); }
-
-  document.addEventListener('DOMContentLoaded', () => {
-    const t = $('#journeyToggle');
-    if (t) t.addEventListener('change', refresh);
-    const back = $('#mapBack');
-    if (back) back.addEventListener('click', () => exitFocus(false));
-    const prev = $('#mfPrev');
-    if (prev) prev.addEventListener('click', () => navFocus(-1));
-    const next = $('#mfNext');
-    if (next) next.addEventListener('click', () => navFocus(1));
-
-    // Capture phase so we see the lightbox's true open/closed state before app.js's
-    // (bubble-phase) handler can act on the same key — otherwise one Esc would both
-    // close the lightbox and exit focus.
+  function build() {
+    if (root) return;
+    root = $('#view-map');
+    root.innerHTML = `<div class="map-photo" hidden><img alt="" /><div class="map-photo-bar"><strong></strong><span class="muted"></span></div></div><div class="map-canvas"></div>
+      <div class="map-tools"><span id="mapInfo" role="status"></span></div><div class="map-zoom"></div>`;
+    map = makeMap($('.map-canvas', root));
+    routes = L.layerGroup().addTo(map);
+    markers = L.layerGroup().addTo(map);
+    const tools = $('.map-tools', root);
+    const toggle = button('Routes', { ic: 'route', cls: 'btn btn-small', title: 'Show or hide the routes between photos', run: () => { const on = !map.hasLayer(routes); if (on) routes.addTo(map); else routes.remove(); toggle.setAttribute('aria-pressed', String(on)); } });
+    toggle.setAttribute('aria-pressed', 'true');
+    tools.append(toggle, button('Select these', { ic: 'check', cls: 'btn btn-small', title: 'Select the photos in the visible area', run: () => Selection.set(inView().map((i) => data.ids[i])) }));
+    $('.map-zoom', root).append(button('Zoom in', { ic: 'plus', cls: 'icon-btn', iconOnly: true, run: () => map.zoomIn() }), button('Zoom out', { ic: 'minus', cls: 'icon-btn', iconOnly: true, run: () => map.zoomOut() }),
+      button('Show everything', { ic: 'globe', cls: 'icon-btn', iconOnly: true, run: fit }));
+    const bar = $('.map-photo-bar', root);
+    bar.prepend(button('Back to map', { ic: 'close', cls: 'icon-btn', iconOnly: true, run: leaveFocus }));
+    bar.append(el('span', 'spacer'), button('Earlier photo', { ic: 'left', cls: 'icon-btn', iconOnly: true, run: () => step(-1) }), button('Later photo', { ic: 'right', cls: 'icon-btn', iconOnly: true, run: () => step(1) }),
+      button('Open photo', { cls: 'btn btn-small', run: () => Viewer.open(data.ids[focus], data.ids, { onLeave: (id) => openFocus(data.ids.indexOf(id)) }) }));
+    map.on('moveend', draw);
     document.addEventListener('keydown', (e) => {
-      if (!focused || GalleryApp.state.view !== 'map') return;
-      if (!$('#lightbox').classList.contains('hidden')) return; // lightbox owns keys when open
-      if (e.key === 'Escape') exitFocus(false);
-      else if (e.key === 'ArrowLeft') navFocus(-1);
-      else if (e.key === 'ArrowRight') navFocus(1);
+      if (focus < 0 || App.view !== 'map' || Viewer.isOpen() || e.target.closest('input, dialog')) return;
+      if (e.key === 'Escape') { e.stopPropagation(); leaveFocus(); }
+      if (e.key === 'ArrowLeft') step(-1);
+      if (e.key === 'ArrowRight') step(1);
     }, true);
-  });
+  }
 
-  return { show, refresh, invalidate, blur };
+  async function load() {
+    dirty = false;
+    const mine = ++seq;
+    const what = App.scope ? { ids: App.scope.ids } : { q: Search.q };
+    $('#mapInfo').textContent = 'Loading…';
+    let geo;
+    let r;
+    try { [geo, r] = await Promise.all([API.post('/api/geo/index', what), API.post('/api/routes', what)]); }
+    catch (e) { dirty = true; toast(e.message, true); return; }
+    if (mine !== seq) return;
+    leaveFocus(true);
+    const n = geo.ids.length;
+    data = { ...geo, x: new Float64Array(n), y: new Float64Array(n) };
+    for (let i = 0; i < n; i++) {
+      const s = Math.sin((Math.max(-85, Math.min(85, geo.lats[i])) * Math.PI) / 180);
+      data.x[i] = geo.lons[i] / 360 + 0.5;
+      data.y[i] = 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI);
+    }
+    routes.clearLayers();
+    for (const t of r.tracks) L.polyline(t.line, { color: cssColor('--accent-strong'), weight: 2.5, opacity: 0.75, interactive: false }).addTo(routes);
+    const none = $('.empty', root);
+    if (none) none.remove();
+    if (!n) root.append(emptyState({ ic: 'map', title: 'No places to show', text: 'None of these photos know where they were taken. Cameras and phones only record it when location is turned on.' }));
+    $('#mapInfo').textContent = n ? `${photosText(n)}${r.stats.totalKm ? `, ${num(r.stats.totalKm)} km of routes` : ''}` : '';
+    map.invalidateSize();
+    fit();
+    draw();
+  }
+
+  function fit() {
+    if (!data || !data.ids.length) return;
+    let [a, b, c, d] = [90, 180, -90, -180];
+    for (let i = 0; i < data.ids.length; i++) { a = Math.min(a, data.lats[i]); c = Math.max(c, data.lats[i]); b = Math.min(b, data.lons[i]); d = Math.max(d, data.lons[i]); }
+    map.fitBounds([[a, b], [c, d]], { padding: [70, 70], maxZoom: 14, animate: false });
+  }
+
+  function inView() {
+    const b = map.getBounds();
+    const [w, e, s, n] = [b.getWest(), b.getEast(), b.getSouth(), b.getNorth()];
+    const out = [];
+    for (let i = 0; i < data.ids.length; i++) if (data.lats[i] >= s && data.lats[i] <= n && data.lons[i] >= w && data.lons[i] <= e) out.push(i);
+    return out;
+  }
+
+  /** Put the photos in view into a grid fixed to the ground, one thumbnail for each cell. */
+  function draw() {
+    if (!data || App.view !== 'map') return;
+    const z = map.getZoom();
+    const scale = 256 * 2 ** z / CELL;
+    const b = map.getBounds().pad(0.15);
+    const [w, e, s, n] = [b.getWest(), b.getEast(), b.getSouth(), b.getNorth()];
+    const cells = new Map();
+    for (let i = 0; i < data.ids.length; i++) {
+      if (data.lats[i] < s || data.lats[i] > n || data.lons[i] < w || data.lons[i] > e) continue;
+      const k = `${z}/${Math.floor(data.x[i] * scale)}/${Math.floor(data.y[i] * scale)}`;
+      const cell = cells.get(k);
+      if (!cell) cells.set(k, { list: [i], lat: data.lats[i], lon: data.lons[i] });
+      else { cell.list.push(i); cell.lat += data.lats[i]; cell.lon += data.lons[i]; }
+    }
+    for (const [k, m] of showing) if (!cells.has(k) || cells.get(k).list.length !== m.count) { m.remove(); showing.delete(k); }
+    for (const [k, { list, lat, lon }] of cells) {
+      if (showing.has(k)) continue;
+      const count = list.length;
+      const label = count > 1 ? `${photosText(count)} here` : 'Photo';
+      const m = L.marker([lat / count, lon / count], {
+        title: label, alt: label, riseOnHover: true,
+        icon: L.divIcon({ className: 'map-pin', iconSize: [54, 54], html: `<img src="${API.thumb(data.ids[list[count >> 1]])}" alt="" />${count > 1 ? `<b>${count > 999 ? `${Math.floor(count / 1000)}k` : count}</b>` : ''}` }),
+      });
+      m.count = count;
+      m.on('click', () => open(list));
+      m.addTo(markers);
+      showing.set(k, m);
+    }
+    markFocus();
+  }
+
+  /** Open a cell: zoom in while that separates its photos, otherwise show them. */
+  function open(list) {
+    if (list.length === 1) { openFocus(list[0]); return; }
+    const lats = list.map((i) => data.lats[i]);
+    const lons = list.map((i) => data.lons[i]);
+    const box = L.latLngBounds([Math.min(...lats), Math.min(...lons)], [Math.max(...lats), Math.max(...lons)]);
+    if (map.getZoom() < 16 && map.getBoundsZoom(box) > map.getZoom()) map.fitBounds(box, { padding: [90, 90], maxZoom: 17 });
+    else if (map.getZoom() < 16 && box.getNorthEast().distanceTo(box.getSouthWest()) > 30) map.setView(box.getCenter(), map.getZoom() + 2);
+    else openFocus(list[0]);
+  }
+
+  async function openFocus(i) {
+    if (i < 0) return;
+    if (focus < 0) before = { center: map.getCenter(), zoom: map.getZoom() };
+    focus = i;
+    const pane = $('.map-photo', root);
+    pane.hidden = false;
+    root.classList.add('focused');
+    map.invalidateSize({ animate: false });
+    const img = $('img', pane);
+    img.src = API.thumb(data.ids[i], 'PREVIEW');
+    map.setView([data.lats[i], data.lons[i]], Math.max(map.getZoom(), 13), { animate: !matchMedia('(prefers-reduced-motion: reduce)').matches });
+    markFocus();
+    const [p] = await API.photos([data.ids[i]]).catch(() => []);
+    if (!p || focus !== i) return;
+    $('strong', pane).textContent = p.city || COUNTRY_NAME(p.country_code) || p.file_name;
+    $('.muted', pane).textContent = fmtDate(localDate(p));
+    img.alt = `${p.city || 'Photo'}, ${fmtDay(localDate(p))}`;
+  }
+  let spot = null;
+  function markFocus() {
+    if (spot) { spot.remove(); spot = null; }
+    if (focus >= 0) spot = L.circleMarker([data.lats[focus], data.lons[focus]], { radius: 11, color: '#fff', weight: 3, fillColor: cssColor('--accent-strong'), fillOpacity: 1, interactive: false }).addTo(map);
+  }
+  function step(d) { const i = focus + d; if (i >= 0 && i < data.ids.length) openFocus(i); }
+  function leaveFocus(quiet) {
+    if (focus < 0) return;
+    focus = -1;
+    $('.map-photo', root).hidden = true;
+    root.classList.remove('focused');
+    map.invalidateSize({ animate: false });
+    if (quiet !== true && before) map.setView(before.center, before.zoom);
+    draw();
+  }
+
+  return {
+    show() {
+      build();
+      map.invalidateSize({ animate: false });
+      if (dirty) load(); else draw();
+    },
+    hide() { seq++; if ($('#mapInfo') && $('#mapInfo').textContent === 'Loading…') dirty = true; },
+    refresh() { dirty = true; if (App.view === 'map') load(); },
+    scopeChanged() { dirty = true; },
+    ids: () => (data ? data.ids : []),
+    pins: () => showing.size,
+  };
 })();

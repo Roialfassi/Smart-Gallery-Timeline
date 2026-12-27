@@ -9,45 +9,42 @@ const { getDb } = require('../db/database');
  * pre-computed metrics instead of GROUP BY over the photos table.
  */
 
+/** Period keys for a date string, read at face value (pass `date_local`). */
 function periodKeysFor(iso) {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return null;
-  const y = d.getUTCFullYear();
-  const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
-  return {
-    decade: `${Math.floor(y / 10) * 10}s`,
-    year: String(y),
-    month: `${y}-${mo}`,
-  };
+  const m = String(iso ?? '').match(/^(\d{4})-(0[1-9]|1[0-2])/);
+  if (!m) return null;
+  return { decade: `${m[1].slice(0, 3)}0s`, year: m[1], month: `${m[1]}-${m[2]}` };
 }
 
 /**
- * Full rebuild of all rollups from the active photo set. Correct and cheap for
- * catalog sizes in the tens/hundreds of thousands; runs in a single transaction.
+ * Full rebuild of all rollups from the active photo set, by local date. SQLite
+ * does the counting, so only one row per month/country/camera reaches JS.
+ * Catalogs from before `date_local` / `hidden` existed still work.
  */
 function rebuildAll() {
   const db = getDb();
-  const rows = db
-    .prepare(
-      "SELECT date_taken, country_code, camera_model FROM photos " +
-      "WHERE status = 'active' AND date_taken IS NOT NULL"
-    )
-    .all();
+  const cols = new Set(db.prepare('PRAGMA table_info(photos)').all().map((c) => c.name));
+  const date = cols.has('date_local') ? 'COALESCE(date_local, date_taken)' : 'date_taken';
+  const visible = cols.has('hidden') ? ' AND hidden = 0' : '';
+  const rows = db.prepare(
+    `SELECT substr(${date}, 1, 7) month, country_code, camera_model, COUNT(*) n FROM photos ` +
+    `WHERE status = 'active' AND date_taken IS NOT NULL${visible} GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`
+  ).all();
 
   const agg = new Map(); // `${type}|${key}` -> { type, key, count, countries:Set, cameras:Map }
   for (const r of rows) {
-    const keys = periodKeysFor(r.date_taken);
+    const keys = periodKeysFor(r.month);
     if (!keys) continue;
-    for (const [type, key] of [['decade', keys.decade], ['year', keys.year], ['month', keys.month]]) {
-      const id = `${type}|${key}`;
+    for (const type of ['decade', 'year', 'month']) {
+      const id = `${type}|${keys[type]}`;
       let e = agg.get(id);
       if (!e) {
-        e = { type, key, count: 0, countries: new Set(), cameras: new Map() };
+        e = { type, key: keys[type], count: 0, countries: new Set(), cameras: new Map() };
         agg.set(id, e);
       }
-      e.count++;
+      e.count += r.n;
       if (r.country_code) e.countries.add(r.country_code);
-      if (r.camera_model) e.cameras.set(r.camera_model, (e.cameras.get(r.camera_model) || 0) + 1);
+      if (r.camera_model) e.cameras.set(r.camera_model, (e.cameras.get(r.camera_model) || 0) + r.n);
     }
   }
 
