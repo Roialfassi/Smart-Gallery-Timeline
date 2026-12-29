@@ -160,10 +160,44 @@ function citiesAndEvents(db) {
   `);
 }
 
+/** Photo analysis (everything in photo_analysis can be worked out again), the user's decisions about it, and stories. */
+function analysisAndStories(db) {
+  db.exec(`
+    CREATE TABLE photo_analysis (
+      photo_id     INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+      version      INTEGER NOT NULL,       -- of services/analysis/features.js
+      content_hash TEXT,                   -- the content that was looked at
+      source       TEXT NOT NULL,          -- 'file' | 'preview' | 'failed'
+      sharpness    REAL,
+      detail       REAL,
+      mean REAL, low REAL, median REAL, high REAL, white REAL, black REAL,
+      look         BLOB
+    );
+    CREATE TABLE photo_choices (
+      photo_id  INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+      choice    TEXT,                      -- 'pick' | 'skip' | NULL
+      protected INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE suggestion_dismissals (
+      kind     TEXT NOT NULL,              -- 'group' | 'blurry' | 'dark' | 'bright' | 'small'
+      photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+      PRIMARY KEY (kind, photo_id)
+    );
+    CREATE TABLE stories (
+      id         INTEGER PRIMARY KEY,
+      title      TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      doc        TEXT NOT NULL             -- JSON: options and scenes, see services/stories.js
+    );
+  `);
+}
+
 const MIGRATIONS = [
   { version: 1, name: 'baseline', up: baseline },
   { version: 2, name: 'local dates, favourites, albums and event edits', up: libraryAndAlbums },
   { version: 3, name: 'cities and lasting event corrections', up: citiesAndEvents },
+  { version: 4, name: 'photo analysis and stories', up: analysisAndStories },
 ];
 
 module.exports = { MIGRATIONS, DATE_LOCAL_SQL };

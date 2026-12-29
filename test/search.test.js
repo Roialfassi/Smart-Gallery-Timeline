@@ -2,7 +2,7 @@
 
 const { test, before } = require('node:test');
 const assert = require('node:assert');
-const { api, add, newProject, getDb } = require('./catalog-helpers');
+const { api, add, newProject, getDb } = require('../test-support/catalog');
 const search = require('../src/services/search');
 
 const NOW = new Date(2024, 5, 15);

@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { TMP, photo, api, getDb, newProject, url } = require('./catalog-helpers');
+const { TMP, photo, api, getDb, newProject, url } = require('../test-support/catalog');
 const { runScan } = require('../src/api/server');
 const project = require('../src/services/project');
 

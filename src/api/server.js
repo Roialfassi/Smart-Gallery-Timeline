@@ -18,13 +18,15 @@ const grouping = require('../services/grouping');
 const clustering = require('../services/clustering');
 const { recommend } = require('../services/recommend');
 const tags = require('./tags');
-const { exportMp4, estimateExport, renderPreviewFrame } = require('../services/exportvideo');
+const { exportMp4, exportStory, renderStoryStill, estimateExport, renderPreviewFrame } = require('../services/exportvideo');
 const project = require('../services/project');
+const stories = require('../services/stories');
 const { findDuplicateGroups } = require('../db/duplicates');
 const importer = require('../services/importer');
 const fsbrowse = require('../services/fsbrowse');
 const { isBrowserNative } = require('../services/imagedecode');
 const { libraryRoutes, copies, imageVersion } = require('./library-routes');
+const analysis = require('../services/analysis/engine');
 
 const MIME = {
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png',
@@ -78,6 +80,7 @@ async function progressJob(job, meta, signal) {
     // snapshot and finalizes, instead of waiting on an event it already missed.
     scanState.terminal = { phase: 'complete', summary };
     scanBus.emit('progress', scanState.terminal);
+    if (project.getActive()) analysis.resume();
     return summary;
   } catch (e) {
     scanState.running = false;
@@ -109,7 +112,7 @@ function runExport(options) {
 async function exportJobBody(options, signal) {
   exportState = { running: true, lastResult: null, lastEvent: null, error: null, terminal: null };
   try {
-    const result = await exportMp4({
+    const result = await (options.storyId ? exportStory : exportMp4)({
       ...options,
       signal,
       onProgress: (evt) => {
@@ -167,12 +170,15 @@ function busyJob() {
   return null;
 }
 
+// Analysis waits for these; it never holds up opening another library, see below.
+analysis.waitFor(() => (scanState.running ? 'scan' : exportState.running ? 'video' : copies.running() ? 'copies' : null));
+
 /**
  * Stop background work and close the catalog, for a clean exit. Waits a bounded
  * time: a job stuck on a dead network drive must not keep the app from closing.
  */
 async function shutdown({ timeoutMs = 5000 } = {}) {
-  const jobs = [];
+  const jobs = [analysis.stop()];
   if (scanState.running && scanJob) { scanJob.controller.abort(); jobs.push(scanJob.done); }
   if (exportState.running && exportJob) { exportJob.controller.abort(); jobs.push(exportJob.done); }
   if (copies.running()) jobs.push(copies.stop());
@@ -236,9 +242,13 @@ function createApp() {
   }));
 
   // Every route that (re)activates a project must not run while a job is in flight.
-  app.use(['/api/projects/new', '/api/projects/open', '/api/projects/demo', '/api/projects/link', '/api/projects/reconnect'], (req, res, next) => {
+  app.use(['/api/projects/new', '/api/projects/open', '/api/projects/demo', '/api/projects/link', '/api/projects/reconnect'], async (req, res, next) => {
     const busy = busyJob();
-    if (!busy) return next();
+    if (!busy) {
+      await analysis.stop(); // it continues where it was when this library is opened again
+      res.on('finish', () => { if (project.getActive() && !busyJob()) analysis.resume(); });
+      return next();
+    }
     return err(res, 'WRITE_LOCK_FAILED', 409, `Wait for ${busy} to finish before switching projects.`);
   });
 
@@ -371,6 +381,8 @@ function createApp() {
     return err(res, 'PROJECT_CHANGED', 409, 'Another project is open now. Reload this window.');
   });
 
+  // Asking how the analysis is doing is not a sign of somebody at work.
+  app.use('/api', (req, res, next) => { if (req.path !== '/analysis') analysis.touch(); next(); });
   app.use('/api', libraryRoutes());
 
   // --- Stats ---
@@ -635,6 +647,37 @@ function createApp() {
     const options = exportOptions(req.body);
     const estimate = estimateExport(options); // rejects bad options before starting
     runExport(options).catch(() => { /* surfaced via SSE */ });
+    res.json({ started: true, estimate });
+  }));
+
+  // --- Stories ---
+  app.get('/api/stories', wrap((req, res) => res.json({ stories: stories.list() })));
+  app.post('/api/stories', wrap((req, res) => {
+    const { ids, title, length, options } = req.body || {};
+    if (!Array.isArray(ids) || !ids.length || !ids.every((v) => Number.isSafeInteger(v) && v > 0)) return err(res, 'VALIDATION_ERROR', 400, 'Choose some photos first.');
+    res.json(stories.create(ids, { title, length, options }));
+  }));
+  app.get('/api/stories/:id', wrap((req, res) => res.json(stories.get(req.params.id))));
+  app.put('/api/stories/:id', wrap((req, res) => res.json(stories.update(req.params.id, req.body || {}))));
+  app.post('/api/stories/:id/rebuild', wrap((req, res) => res.json(stories.rebuild(req.params.id, req.body || {}))));
+  app.delete('/api/stories/:id', wrap((req, res) => { stories.remove(req.params.id); res.json({ ok: true }); }));
+  app.get('/api/stories/:id/alternatives', wrap((req, res) => res.json({ ids: stories.alternatives(req.params.id, Number(req.query.photo)) })));
+  app.get('/api/stories/:id/estimate', wrap((req, res) => res.json(stories.estimate(req.params.id))));
+  app.get('/api/stories/:id/still', wrap(async (req, res) => {
+    const image = await renderStoryStill({ storyId: req.params.id, sceneId: String(req.query.scene) });
+    res.set('Cache-Control', 'no-store').type('image/jpeg').send(image);
+  }));
+  app.post('/api/stories/:id/analyse', wrap((req, res) => res.json(analysis.start({ only: stories.sourceOf(req.params.id) }))));
+  // The user's own music, for the preview. Only sound files, whatever the story says.
+  app.get('/api/stories/:id/music', wrap((req, res) => {
+    const file = stories.get(req.params.id).doc.options.musicPath;
+    if (!file || !/\.(mp3|m4a|aac|wav|flac|ogg|opus|wma)$/i.test(file) || !path.isAbsolute(file) || !fs.existsSync(file)) return err(res, 'PATH_NOT_FOUND', 404, 'The music file could not be found.');
+    res.set('Cache-Control', 'no-store').sendFile(file, SEND_FILE_OPTS);
+  }));
+  app.post('/api/stories/:id/export', wrap((req, res) => {
+    if (exportState.running) return err(res, 'BUSY', 409, 'A video is already being made.');
+    const estimate = stories.estimate(req.params.id);
+    runExport({ storyId: Number(req.params.id) }).catch(() => { /* surfaced via SSE */ });
     res.json({ started: true, estimate });
   }));
 

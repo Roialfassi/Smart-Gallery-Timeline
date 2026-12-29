@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { api, add, newProject, getDb } = require('./catalog-helpers');
+const { api, add, newProject, getDb } = require('../test-support/catalog');
 
 const TRIP = { mode: 'time', step: 8 };
 const layout = async (extra = '', step = 8) => (await api('GET', `/api/layout?order=oldest&mode=time&step=${step}${extra}`)).body;

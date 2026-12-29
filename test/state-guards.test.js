@@ -57,7 +57,7 @@ before(async () => {
   base = `http://127.0.0.1:${server.address().port}`;
 });
 
-after(() => { server.close(); closeDb(); });
+after(() => { server.close(); closeDb(); fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 5 }); });
 
 test('project switch is refused while a scan/import job runs', async () => {
   let release;

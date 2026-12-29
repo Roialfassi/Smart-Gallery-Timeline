@@ -52,7 +52,7 @@ const Search = (function () {
     $('#searchClear').hidden = !q;
     const count = $('#searchCount');
     count.hidden = !q;
-    count.textContent = photosText(total);
+    count.textContent = `${num(total)} match${total === 1 ? 'es' : ''}`;
     Filters.reflect();
   }
 

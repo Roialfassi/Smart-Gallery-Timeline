@@ -82,8 +82,9 @@ async function measure(count, folder) {
 
     await page.until("document.querySelectorAll('.tile.loaded').length > 3");
     // Steady scrolling at about three screens a second for five seconds, then a drag
-    // through the whole library on the ruler.
-    out.scroll = await page.js(`(async () => {
+    // through the whole library on the ruler. The browser compiles each kind of drawing the first
+    // time it is needed (100-170 ms each, once per installation), so the first pass is kept apart.
+    const scrolling = () => page.js(`(async () => {
       const s = document.querySelector('#timelineScroller'); const frames = []; let dom = 0; let blank = 0; let seen = 0;
       const run = (ms, step) => new Promise((done) => { const t0 = performance.now(); let last = t0; const tick = (now) => {
         frames.push(now - last); last = now; step(now - t0); dom = Math.max(dom, document.getElementsByTagName('*').length);
@@ -93,8 +94,10 @@ async function measure(count, folder) {
       const steady = frames.splice(0).slice(2); const waiting = blank / Math.max(1, seen);
       await run(3000, (t) => { s.scrollTop = (t / 3000) * (s.scrollHeight - s.clientHeight); });
       return { steady, drag: frames.slice(2), dom, waiting }; })()`);
+    const first = await scrolling();
+    out.scroll = await scrolling();
     const fps = (f) => ({ fps: Math.round(1000 / (f.reduce((a, b) => a + b, 0) / f.length)), p95FrameMs: p(f, 0.95), worstFrameMs: p(f, 1), over50ms: f.filter((x) => x > 50).length });
-    out.scroll = { steady: fps(out.scroll.steady), wholeLibrary: fps(out.scroll.drag), maxElements: out.scroll.dom, tilesStillLoadingPercent: Math.round(out.scroll.waiting * 1000) / 10 };
+    out.scroll = { firstEver: fps(first.steady), steady: fps(out.scroll.steady), wholeLibrary: fps(out.scroll.drag), maxElements: out.scroll.dom, tilesStillLoadingPercent: Math.round(out.scroll.waiting * 1000) / 10 };
     await page.send('HeapProfiler.collectGarbage');
     const m = Object.fromEntries((await page.send('Performance.getMetrics')).metrics.map((x) => [x.name, x.value]));
     out.pageHeapMB = Math.round(m.JSHeapUsedSize / 1048576 * 10) / 10;

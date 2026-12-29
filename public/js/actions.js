@@ -7,7 +7,7 @@
  */
 const Actions = (function () {
   /** The current selection as { ids, title }, in viewing order. */
-  async function selected() { return { ids: await Selection.ordered(), title: photosText(Selection.size) }; }
+  async function selected() { const n = Selection.size; return { ids: await Selection.ordered(), title: photosText(n), what: `the ${photosText(n)} you selected` }; }
 
   async function favorite(ids, on) {
     await API.post('/api/photos/favorite', { ids, favorite: on });
@@ -82,6 +82,14 @@ const Actions = (function () {
   const showOnMap = (scope) => App.openWith('map', scope);
   const play = (scope) => App.openWith('slideshow', scope, { play: true });
   const makeVideo = (scope) => VideoMaker.open(scope);
+  const makeStory = (scope) => Story.make(scope);
+
+  /** Protected photos are never suggested as ones to sort out. */
+  const protect = attempt(async (ids, on) => {
+    await API.post('/api/photos/choice', { ids, protect: on });
+    Review.refresh();
+    toast(on ? `Protected ${photosText(ids.length)}` : 'No longer protected', false, { label: 'Undo', run: attempt(async () => { await API.post('/api/photos/choice', { ids, protect: !on }); Review.refresh(); }) });
+  });
 
   const exportCopies = attempt(async (ids) => {
     const native = window.sgtNative && window.sgtNative.isElectron ? window.sgtNative : null;
@@ -127,6 +135,10 @@ const Actions = (function () {
         album && { label: 'Move to the start of the album', ic: 'left', run: act(async (ids) => { await API.post(`/api/albums/${album.id}/order`, { ids }); Selection.clear(); Albums.refresh(); }) },
         album && Selection.size === 1 && { label: 'Use as album cover', ic: 'image', run: act(async ([coverPhotoId]) => { await API.patch(`/api/albums/${album.id}`, { coverPhotoId }); Selection.clear(); Albums.refresh(); toast('Album cover changed'); }) },
         album && '-',
+        { label: 'Create video…', ic: 'video', note: 'Exactly these photos, one after another', run: act(makeVideo, true) },
+        { label: 'Export copies…', ic: 'copy', run: act(exportCopies) },
+        { label: 'Protect from suggestions', ic: 'shield', note: 'Review photos won’t list them', run: act((ids) => protect(ids, true)) },
+        '-',
         { label: 'Hide from library', ic: 'hide', note: 'Files are untouched', run: act(hideFromLibrary) },
       ]);
     } });
@@ -136,8 +148,7 @@ const Actions = (function () {
       button('Tags', { ic: 'tag', cls: 'bar-btn', run: act(editTags) }),
       button('Show on map', { ic: 'map', cls: 'bar-btn', run: act(showOnMap, true) }),
       button('Slideshow', { ic: 'play', cls: 'bar-btn', run: act(play, true) }),
-      button('Create video', { ic: 'video', cls: 'bar-btn', run: act(makeVideo, true) }),
-      button('Export copies', { ic: 'copy', cls: 'bar-btn', run: act(exportCopies) }),
+      button('Create story', { ic: 'story', cls: 'bar-btn', run: act(makeStory, true) }),
       more,
     ];
     const count = el('strong', '');
@@ -146,7 +157,9 @@ const Actions = (function () {
     Selection.onChange(() => {
       bar.hidden = !Selection.size;
       document.body.classList.toggle('has-selection', Selection.size > 0);
-      count.textContent = `${num(Selection.size)} selected`;
+      const here = App.visibleIds();
+      const elsewhere = here && Selection.size ? Selection.size - here.reduce((n, id) => n + (Selection.has(id) ? 1 : 0), 0) : 0;
+      count.innerHTML = `${num(Selection.size)} selected${elsewhere ? `<small>${num(elsewhere)} not in this view</small>` : ''}`;
     });
     document.addEventListener('keydown', (e) => {
       if (e.target.closest('input, textarea, select, dialog') || document.querySelector('dialog[open], [popover]:not(#toast):popover-open') || App.viewerOpen()) return;
@@ -155,5 +168,5 @@ const Actions = (function () {
     }, true);
   }
 
-  return { initBar, favorite, toggleFavorite, addToAlbum, editTags, showOnMap, play, makeVideo, exportCopies, hideFromLibrary };
+  return { initBar, favorite, toggleFavorite, addToAlbum, editTags, showOnMap, play, makeVideo, makeStory, protect, exportCopies, hideFromLibrary };
 })();

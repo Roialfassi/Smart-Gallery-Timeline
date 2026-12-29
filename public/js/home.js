@@ -6,7 +6,7 @@ const Home = (function () {
   let dirty = true;
   let day = null;
   let seq = 0;
-  const NAMES = { onThisDay: 'On this day', trips: 'Recent trips', forgotten: 'Forgotten memories', favorites: 'Favorites', recent: 'Recently added', yearInReview: 'Year in review', places: 'Places you’ve been', collections: 'Collections' };
+  const NAMES = { onThisDay: 'On this day', trips: 'Recent trips', forgotten: 'Forgotten memories', favorites: 'Favorites', recent: 'Recently added', yearInReview: 'Year in review', places: 'Places you’ve been', collections: 'Collections', storyOffer: 'the story suggestion' };
   const TRIP = { mode: 'time', step: 8 };
   const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
@@ -46,6 +46,18 @@ const Home = (function () {
       el('span', 'cover-sub', `${flags(t.countries)}${esc([t.title !== t.dateLabel ? t.dateLabel : '', photosText(t.photoCount)].filter(Boolean).join(', '))}`));
     return a;
   }
+  /** Until the first story exists: what one is, with the latest trip as the example. */
+  function storyOffer(t) {
+    const box = el('section', 'story-offer');
+    box.append(picture(API.thumb(t.coverPhotoId, 'PREVIEW')));
+    const text = el('div', '', `<h2>See “${esc(t.title)}” as a one-minute video</h2><p>The app picks the best of your ${esc(photosText(t.photoCount))} and adds the route, places and dates. You can change everything before you save it.</p>`);
+    const actions = el('div', 'row');
+    actions.append(button('Create story', { ic: 'story', cls: 'btn btn-primary', run: attempt(async () => Actions.makeStory(await eventScope({ id: t.groupId, title: t.title }, TRIP))) }),
+      button('Not now', { cls: 'btn', run: () => hide('section', 'storyOffer', 'You can create a story from any event, album or selection') }));
+    text.append(actions);
+    box.append(text);
+    return box;
+  }
   const row = (items) => { const r = el('div', 'cover-row'); r.append(...items); return r; };
 
   const draw = {
@@ -75,7 +87,7 @@ const Home = (function () {
       const scope = { ids: s.ids, title: `Your ${s.year}` };
       const actions = el('div', 'row');
       const more = button('Options for Year in review', { ic: 'more', cls: 'icon-btn', iconOnly: true, run: () => menu(more, [{ label: `See all of ${s.year}`, ic: 'timeline', run: () => attempt(Search.apply)(s.year) }, { label: 'Don’t show Year in review', ic: 'hide', run: () => hide('section', 'yearInReview', 'Year in review is hidden') }]) });
-      actions.append(button('Play', { ic: 'play', cls: 'btn btn-primary', run: () => Actions.play(scope) }), button('Create video', { ic: 'video', run: () => Actions.makeVideo(scope) }), more);
+      actions.append(button('Play', { ic: 'play', cls: 'btn btn-primary', run: () => Actions.play(scope) }), button('Create story', { ic: 'story', run: () => Actions.makeStory(scope) }), more);
       text.append(actions);
       box.append(text, mosaic(s.ids.filter((_, i) => i % Math.max(1, Math.floor(s.ids.length / 5)) === 0)));
       const wrap = el('section', 'home-section home-yearInReview');
@@ -108,6 +120,7 @@ const Home = (function () {
     root.innerHTML = '';
     const inner = el('div', 'home');
     const order = ['onThisDay', 'yearInReview', 'trips', 'forgotten', 'favorites', 'collections', 'places', 'recent'];
+    if (r.storyOffer) inner.append(storyOffer(r.storyOffer));
     for (const name of order) if (r.sections[name]) inner.append(draw[name](r.sections[name]));
     if (!inner.childElementCount) {
       inner.append(r.total ? emptyState({ ic: 'home', title: 'Nothing to look back on yet', text: 'Memories, trips and favorites appear here as your library grows.', actions: [button('Open the timeline', { cls: 'btn btn-primary', run: () => App.go('timeline') }), ...(r.hidden.length ? [button('Review what is hidden', { run: manageHidden })] : [])] })

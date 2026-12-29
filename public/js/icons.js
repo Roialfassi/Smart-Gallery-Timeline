@@ -44,6 +44,8 @@ const ICONS = {
   drive: '<rect x="3.5" y="12.5" width="17" height="6.5" rx="1.5"/><path d="m4 13 2.5-7.5h11L20 13M16.5 15.8h.2"/>',
   globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c3 3 3 14 0 17M12 3.5c-3 3-3 14 0 17"/>',
   download: '<path d="M12 4v11m0 0 4-4M12 15l-4-4M5 19.5h14"/>',
+  story: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18M7.5 5 6 9M13 5l-1.500 4M18.500 5 17 9M10.500 12v4l3.500-2z"/>',
+  shield: '<path d="M12 3.500 5 6v5.500c0 4.200 2.900 7.300 7 9 4.100-1.700 7-4.800 7-9V6zM9 12l2.200 2.200L15 10.400"/>',
   dots: '<path d="M4 6.5h7M4 12h16M4 17.5h11"/>',
 };
 /** An icon as markup. It is decoration: the button around it carries the name. */

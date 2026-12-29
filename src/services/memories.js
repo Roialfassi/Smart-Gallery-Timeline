@@ -15,7 +15,7 @@ const { library } = require('./library');
  * section ('section', name).
  */
 
-const SECTIONS = ['onThisDay', 'trips', 'forgotten', 'favorites', 'recent', 'yearInReview', 'places', 'collections'];
+const SECTIONS = ['onThisDay', 'trips', 'forgotten', 'favorites', 'recent', 'yearInReview', 'places', 'collections', 'storyOffer'];
 const TRIP_STEP = 8;
 const fail = (errorCode, message, status = 400) => Object.assign(new Error(message), { errorCode, status });
 
@@ -144,6 +144,10 @@ function home({ now = new Date() } = {}) {
     .filter((g) => !inRange(g.start, g.end) && g.previewIds.some((id) => !hiddenPhotos.has(id)));
   const trips = groups.filter((g) => g.isTrip).sort((a, b) => (a.start < b.start ? 1 : -1));
   if (want('trips') && trips.length) s.trips = trips.slice(0, 8).map(card);
+  // Offered until the first story is made or the offer is turned down.
+  if (s.trips && want('storyOffer') && !db.prepare('SELECT 1 FROM stories LIMIT 1').get()) {
+    result.storyOffer = s.trips.find((t) => t.photoCount >= 20) || [...s.trips].sort((a, b) => b.photoCount - a.photoCount)[0];
+  }
 
   if (want('forgotten')) {
     // Good-sized moments from more than a year ago that are not already on the page.

@@ -138,6 +138,15 @@ const Viewer = (function () {
       ${row('camera', esc(camera))}
       ${row('folder', esc(d.folder_name || ''))}
       <div class="tag-host"></div>`;
+    API.get(`/api/photos/${d.id}/quality`).then((q) => { // what the analysis thinks, and how to overrule it
+      if (panel.dataset.photoId !== String(d.id)) return;
+      const says = { blurry: 'Looks blurry', dark: 'Very dark', bright: 'Too bright', small: 'Small' };
+      const words = q.protected ? 'Protected: never suggested as one to sort out' : (q.issues || []).map((k) => says[k]).join(', ');
+      if (!words) return;
+      const f = el('div', 'fact', `${icon('shield')}<div>${words}</div>`);
+      f.lastElementChild.append(el('br'), button(q.protected ? 'Stop protecting' : 'It’s fine, protect it', { cls: 'link', run: () => Actions.protect([d.id], !q.protected).then(() => f.remove()) }));
+      $('.tag-host', panel).before(f);
+    }).catch(() => {});
     Tagging.render(d, $('.tag-host', panel));
     if (map) { map.remove(); map = null; }
     if (d.latitude == null) return;

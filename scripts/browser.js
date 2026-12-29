@@ -17,12 +17,12 @@ const BROWSERS = [process.env.CHROME_PATH,
 /**
  * Open `url` in a new headless browser that keeps its files in `tmp`.
  * Resolves with small helpers to click, type, wait and take pictures. With `app`
- * ({ exe, args, env }) it drives the first window of an Electron app instead.
+ * ({ exe, args, env, keepProfile }) it drives the first window of an Electron app instead.
  */
 async function openPage(url, { tmp, shots, size = '1400,900', args = [], app = null }) {
   const exe = app ? app.exe : BROWSERS.find((p) => p && fs.existsSync(p));
   if (!exe) throw new Error('Chrome or Edge not found; set CHROME_PATH');
-  const common = ['--remote-debugging-port=0', `--user-data-dir=${path.join(tmp, 'chrome')}`];
+  const common = ['--remote-debugging-port=0', ...(app && app.keepProfile ? [] : [`--user-data-dir=${path.join(tmp, 'chrome')}`])];
   const chrome = app ? spawn(exe, [...common, ...app.args], { env: app.env })
     : spawn(exe, ['--headless=new', ...common, `--window-size=${size}`, '--no-first-run', ...args, 'about:blank']);
   const base = await new Promise((resolve, reject) => {
@@ -44,9 +44,11 @@ async function openPage(url, { tmp, shots, size = '1400,900', args = [], app = n
   let id = 0;
   const waiting = new Map();
   const errors = [];
+  const listeners = new Map(); // CDP event -> callback, e.g. for Tracing.tracingComplete
   ws.onmessage = ({ data }) => {
     const m = JSON.parse(data);
     if (m.id) { waiting.get(m.id)(m); waiting.delete(m.id); return; }
+    if (listeners.has(m.method)) listeners.get(m.method)(m.params);
     if (m.method === 'Runtime.exceptionThrown') {
       const d = m.params.exceptionDetails;
       errors.push((d.exception && d.exception.description) || d.text);
@@ -85,7 +87,7 @@ async function openPage(url, { tmp, shots, size = '1400,900', args = [], app = n
     fs.writeFileSync(path.join(shots, `${name}.png`), Buffer.from(data, 'base64'));
   };
   if (!app) await send('Page.navigate', { url });
-  return { js, until, click, key, shot, send, errors, close: () => { ws.close(); chrome.kill(); } };
+  return { js, until, click, key, shot, send, on: (method, fn) => listeners.set(method, fn), errors, close: () => { ws.close(); chrome.kill(); } };
 }
 
 module.exports = { openPage };
