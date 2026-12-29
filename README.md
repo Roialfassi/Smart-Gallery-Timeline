@@ -98,6 +98,12 @@ while tagging.
 - **Select** photos one by one, as a range (Shift), a whole event or a search result, then
   favorite, tag, add to an album, show on the map, play, make a video or export copies. The
   selection and its order are the same everywhere.
+- **Create story** turns a trip, album, search or selection into a short video: the app chooses
+  varied photos and adds a title, the route, chapters and captions. Change anything, add your
+  own music, and save it as an MP4.
+- **Review photos** (in the library menu) lists similar shots, duplicates and photos that may be
+  blurry, too dark or too bright. It only suggests; nothing is deleted or hidden. The analysis
+  runs on this computer and can be turned off, and its data deleted, in Settings.
 - **Map** shows the routes of your trips. **Slideshow** and **Create video** work from any trip,
   album, search or selection.
 - **Keyboard:** `/` searches; in a photo, arrows page, `F` favorites and `I` shows details.
@@ -236,6 +242,8 @@ src/
     grouping.js          events, days, months and years
     events.js            event names, covers, splits and merges
     albums.js            albums; memories.js: Home; exportcopies.js: Export copies
+    analysis/            optional photo analysis: measurements, background process, similar and best photos
+    stories.js           story drafts and editing; video/story-renderer.js draws them
     recommend.js         weighted tag recommendation
     exifwriter.js        atomic JPEG header write-back
     exportvideo.js       frame composition + ffmpeg encoding
@@ -259,9 +267,11 @@ scripts/                 seed-demo.js, scan-cli.js, build-countries.js, build-ci
 | `npm run seed` | Regenerate the demo photo library. |
 | `npm run scan -- <path>` | Scan a folder from the CLI. |
 | `npm run doctor` | Check Node version + every dependency, and print how to fix what's broken. |
-| `npm test` | Run the test suite. |
-| `npm run test:fast` | The same tests, several files at a time. |
+| `npm test` | Prepare the native module for Node and run the test suite, several files at a time. |
+| `npm run test:fast` | The same without the preparation. |
 | `node scripts/ui-check.js [folder]` | Use the whole app in a real browser and save screenshots. |
+| `node scripts/ui-check-stories.js [folder]` | The same for photo review, best-of selections and stories. |
+| `node scripts/installer-check.js [older release]` | Install, upgrade, roll back and uninstall under another name, comparing every photo. Run `node scripts/rebuild-native.js electron` first. |
 | `node scripts/bench-ui.js` | Measure the interface with 1,000 to 100,000 photos. |
 | `node scripts/bench-scan.js` | Measure a first scan and switching libraries. |
 

@@ -12,9 +12,10 @@ const { countryName, isValidCoord } = require('./geocode');
 const { segmentTrack } = require('./journeys');
 const runtimePaths = require('../runtime-paths');
 const config = require('../config');
-const { fail, normalizeOptions, timing, totalFrames, layout, estimateBytes } = require('./video/options');
+const { FPS, fail, normalizeOptions, timing, totalFrames, layout, estimateBytes } = require('./video/options');
 const { localDate, formatDate, formatRange, defaultTitle, videoFileName } = require('./video/captions');
 const ffmpeg = require('./video/ffmpeg');
+const stories = require('./stories');
 
 /**
  * MP4 video export.
@@ -357,40 +358,76 @@ async function exportMp4({ signal, onProgress, ...options } = {}) {
   const plan = makePlan(opts, rows);
   const t = timing(opts);
   const { width, height } = layout(opts.aspect, opts.quality, plan.photos.some((p) => p.lat != null));
+  return produce({
+    signal, onProgress, dir, plan, width, height, fps: t.fps, musicPath: opts.musicPath, skipped, photos: rows.length,
+    describe: (index) => ({ id: rows[index].id, fileName: rows[index].file_name }),
+    total: (missing) => totalFrames(rows.length - missing.length, t),
+    at: (frame) => Math.floor((frame - t.cardFrames) / t.photoFrames),
+  });
+}
 
+/** Make the video of a saved story. Takes the same time and gives the same result as exportMp4. */
+async function exportStory({ signal, onProgress, storyId }) {
+  const plan = stories.plan(storyId, trackLinks);
+  if (!plan.scenes.some((s) => s.type === 'photo')) throw fail('PATH_NOT_FOUND', 'None of the photos in this story can be used.', { skipped: plan.skipped });
+  ffmpeg.requireFfmpeg();
+  const { width, height } = layout(plan.opts.aspect, plan.opts.quality, false);
+  const ends = [];
+  let frames = 0;
+  for (const s of plan.scenes) { frames += s.frames; if (s.type === 'photo') ends.push(frames); }
+  return produce({
+    signal, onProgress, dir: path.join(runtimePaths.paths().cacheDir, 'exports'), plan, width, height, fps: FPS, musicPath: plan.musicPath, skipped: plan.skipped, photos: ends.length,
+    describe: (index) => ({ id: plan.scenes[index].photoId, fileName: path.basename(plan.photos[plan.scenes[index].photo].path) }),
+    total: (missing) => plan.scenes.reduce((n, s, i) => n + (missing.includes(i) ? 0 : s.frames), 0),
+    at: (frame) => ends.filter((e) => e <= frame).length,
+  });
+}
+
+/** One scene of a story as a JPEG, drawn by the code that draws the video. */
+async function renderStoryStill({ signal, storyId, sceneId }) {
+  const plan = stories.plan(storyId, trackLinks);
+  const index = plan.scenes.findIndex((s) => s.sceneId === sceneId);
+  if (index < 0) throw fail('PATH_NOT_FOUND', 'That scene cannot be shown.');
+  return still(plan, index, signal);
+}
+
+/**
+ * Draw a plan into a finished video file. `total(missing)` is the number of frames without
+ * the scenes that turned out to be unreadable, `at(frame)` the photos done by then.
+ */
+async function produce({ signal, onProgress, dir, plan, width, height, fps, musicPath, skipped, photos: wanted, describe, total, at }) {
   const job = new Job(signal);
   const partials = [];
   const newPartial = () => { const p = partialPath(dir); partials.push(p); return p; };
   const report = progressReporter(onProgress, Date.now());
   // Adding music is a quick copy, so it gets a small share of the bar.
-  const videoShare = opts.musicPath ? 0.95 : 0.99;
+  const videoShare = musicPath ? 0.95 : 0.99;
 
   try {
     job.check();
-    report({ phase: 'preparing', processed: 0, total: rows.length, done: 0 });
+    report({ phase: 'preparing', processed: 0, total: wanted, done: 0 });
     fs.mkdirSync(dir, { recursive: true });
     sweepPartials(dir);
-    const music = opts.musicPath ? await probeMusic(job, opts.musicPath) : null;
+    const music = musicPath ? await probeMusic(job, musicPath) : null;
 
-    let usable = rows.length;
+    const missing = [];
     let photos = 0;
     const threads = Math.max(2, Math.floor(os.cpus().length * 0.6));
     let file = newPartial();
-    const encoder = job.ffmpeg(ffmpeg.encodeArgs({ width, height, fps: t.fps, out: file, threads }), {
+    const encoder = job.ffmpeg(ffmpeg.encodeArgs({ width, height, fps, out: file, threads }), {
       // Counted from what ffmpeg has encoded, not from what was handed to it.
       onProgress: (key, value) => {
         if (key !== 'frame') return;
-        const total = totalFrames(usable, t);
-        const at = Math.max(0, Math.floor((value - t.cardFrames) / t.photoFrames));
-        report({ phase: 'encoding', processed: Math.min(usable, at), total: usable, done: (value / Math.max(total, 1)) * videoShare });
+        const usable = wanted - missing.length;
+        report({ phase: 'encoding', processed: Math.max(0, Math.min(usable, at(value))), total: usable, done: (value / Math.max(total(missing), 1)) * videoShare });
       },
     });
     const worker = job.startWorker({ plan, mode: 'video' });
     const frames = await pipeFrames(job, encoder, worker, {
       onPhoto: () => { photos++; },
       onSkipped: ({ index, reason }) => {
-        usable--;
-        skipped.push({ id: rows[index].id, fileName: rows[index].file_name, reason });
+        missing.push(index);
+        skipped.push({ ...describe(index), reason });
       },
     });
     if (!photos) {
@@ -398,13 +435,13 @@ async function exportMp4({ signal, onProgress, ...options } = {}) {
     }
     await encoder.done;
     job.check();
-    if (frames !== totalFrames(photos, t)) throw fail('INTERNAL_ERROR', `The video came out incomplete (${frames} of ${totalFrames(photos, t)} frames).`);
+    if (frames !== total(missing)) throw fail('INTERNAL_ERROR', `The video came out incomplete (${frames} of ${total(missing)} frames).`);
 
-    const durationSeconds = frames / t.fps;
+    const durationSeconds = frames / fps;
     if (music) {
       const out = newPartial();
       const loop = !(music.duration > durationSeconds);
-      const mux = job.ffmpeg(ffmpeg.musicArgs({ video: file, music: opts.musicPath, duration: durationSeconds, loop, out }), {
+      const mux = job.ffmpeg(ffmpeg.musicArgs({ video: file, music: musicPath, duration: durationSeconds, loop, out }), {
         onProgress: (key, value) => {
           if (key === 'out_time_us') report({ phase: 'music', processed: photos, total: photos, done: videoShare + Math.min(1, value / 1e6 / durationSeconds) * (0.99 - videoShare) });
         },
@@ -438,9 +475,13 @@ async function renderPreviewFrame({ signal, onProgress, ...options } = {}, index
     throw fail('VALIDATION_ERROR', `There is no photo at position ${index}.`);
   }
   if (isCard && opts.title === false) throw fail('VALIDATION_ERROR', 'This video has no title cards.');
+  return still(makePlan(opts, selection.rows), index, signal);
+}
+
+async function still(plan, index, signal) {
   const job = new Job(signal);
   try {
-    const worker = job.startWorker({ plan: makePlan(opts, selection.rows), mode: 'still', index });
+    const worker = job.startWorker({ plan, mode: 'still', index });
     return await new Promise((resolve, reject) => {
       worker.on('message', (m) => {
         if (m.type === 'done') resolve(Buffer.from(m.jpeg));
@@ -459,6 +500,6 @@ async function renderPreviewFrame({ signal, onProgress, ...options } = {}, index
 }
 
 module.exports = {
-  exportMp4, estimateExport, renderPreviewFrame, killActive, resolveFfmpeg: ffmpeg.resolveFfmpeg,
+  exportMp4, exportStory, renderStoryStill, estimateExport, renderPreviewFrame, killActive, resolveFfmpeg: ffmpeg.resolveFfmpeg,
   _internals: { selectPhotos, makePlan, sweepPartials, active },
 };

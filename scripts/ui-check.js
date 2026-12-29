@@ -88,9 +88,10 @@ async function main() {
     await page.shot('06-selected');
   });
   await step('create the video from exactly those photos', async () => {
-    await press('#selectionBar .bar-btn', 'Create video');
+    await press('#selectionBar button', 'More');
+    await press('.menu-item', 'Create video');
     await page.until("(document.querySelector('.video-preview img') || {}).naturalWidth > 0", 20000);
-    await check(text('#videoEstimate', '4 photos'));
+    await check(text('#videoEstimate', 'From the 4 photos you selected: 4 photos'));
     await page.shot('07-video-options');
     await page.click('#videoStart');
     await page.until("!!document.querySelector('.video-result')", 90000);

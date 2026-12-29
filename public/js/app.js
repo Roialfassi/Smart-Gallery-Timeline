@@ -6,7 +6,7 @@
  * not on screen only remembers that it is out of date.
  */
 const App = (function () {
-  const VIEWS = { home: () => Home, timeline: () => Timeline, event: () => EventPage, map: () => MapView, albums: () => Albums, album: () => Albums, slideshow: () => Slideshow };
+  const VIEWS = { home: () => Home, timeline: () => Timeline, event: () => EventPage, map: () => MapView, albums: () => Albums, album: () => Albums, slideshow: () => Slideshow, story: () => Story, review: () => Review };
   let route = { view: null, args: [] };
   let stats = null;
   let scope = null; // { ids, title } handed to the map or slideshow instead of the search
@@ -30,7 +30,7 @@ const App = (function () {
     if (before && before !== view) before.hide();
     if (scope && !['map', 'slideshow'].includes(next.view)) scope = null;
     route = next;
-    const tab = { event: 'timeline', album: 'albums' }[next.view] || next.view;
+    const tab = { event: 'timeline', album: 'albums', story: 'albums' }[next.view] || next.view;
     for (const b of document.querySelectorAll('.rail [data-view]')) {
       if (b.dataset.view === tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
     }
@@ -67,7 +67,7 @@ const App = (function () {
     } catch (_) { /* shown by whichever view needs it */ }
   }
 
-  const markAll = () => { for (const name of ['home', 'timeline', 'event', 'map', 'albums', 'slideshow']) VIEWS[name]().refresh(); };
+  const markAll = () => { for (const name of ['home', 'timeline', 'event', 'map', 'albums', 'slideshow', 'story', 'review']) VIEWS[name]().refresh(); };
 
   /** The search changed: show its results, in place when the view can. */
   function queryChanged(q, quiet) {
@@ -119,6 +119,7 @@ const App = (function () {
     const target = fresh || !parse(wanted) ? (homeward || !stats || !stats.total ? 'timeline' : 'home') : wanted;
     go(target);
     checkConnection();
+    API.get('/api/analysis').then((a) => { if (a.running) Analysis.follow(); }).catch(() => {});
   }
   function closeProject() {
     if (route.view) VIEWS[route.view]().hide();
@@ -246,6 +247,7 @@ const App = (function () {
       report(s);
       if (s.heldBack) askAboutMissing(s.heldBack);
       refreshAll();
+      API.get('/api/analysis').then((a) => { if (a.running) Analysis.follow(); }).catch(() => {});
     });
   }
 
@@ -273,10 +275,19 @@ const App = (function () {
 
   /* --------------------------------- Settings --------------------------------- */
 
-  function settings() {
+  async function settings() {
+    const analysis = await API.get('/api/analysis').catch(() => null);
     const body = el('div', 'settings');
     const line = (title, note, control) => { const r = el('div', 'setting', `<div><strong>${title}</strong>${note ? `<p class="muted">${note}</p>` : ''}</div>`); r.append(control); body.append(r); };
     line('Theme', '', segmented([['system', 'System'], ['light', 'Light'], ['dark', 'Dark']], Prefs.get('theme'), (v) => Prefs.set('theme', v), 'Theme'));
+    if (analysis) {
+      const about = `The app can look at your photos to find similar, duplicate and blurry ones and to choose better photos for stories. It works on this computer, sends nothing anywhere and never changes, hides or deletes a photo. ${analysis.analysed ? `${num(analysis.analysed)} of ${photosText(analysis.total)} looked at, ${analysis.bytes < 1e6 ? `${Math.ceil(analysis.bytes / 1000)} KB` : `${(analysis.bytes / 1e6).toFixed(1)} MB`} stored. ` : ''}`;
+      const box = el('div', 'setting-stack');
+      box.append(segmented([['off', 'Off'], ['ask', 'When needed'], ['auto', 'In background']], analysis.mode, attempt(async (mode) => { const now = await API.post('/api/analysis/mode', { mode }); if (now.running) Analysis.follow(); Review.refresh(); }), 'Photo analysis'));
+      if (analysis.analysed) box.append(button('Delete analysis data', { cls: 'link', run: attempt(async () => { await API.del('/api/analysis'); d.close(); Review.refresh(); toast('Analysis data deleted. Your photos and choices are unchanged.'); }) }));
+      line('Photo analysis', about, box);
+      body.lastElementChild.classList.add('tall');
+    }
     line('Hidden from Home', 'Photos, dates and sections you chose not to see on Home.', button('Review', { run: () => { d.close(); Home.manageHidden(); } }));
     line('Hidden from the library', 'Photos you hid everywhere. Their files are untouched.', button('Review', { run: attempt(async () => { d.close(); await reviewHidden(); }) }));
     const where = project.linked
@@ -308,6 +319,7 @@ const App = (function () {
     const scanning = busyJobs.has('scan');
     menu(anchor, [
       !project.linked && { label: 'Add photos…', ic: 'plus', disabled: scanning, run: () => Projects.importDialog() },
+      { label: 'Review photos…', ic: 'check', note: 'Similar, duplicate and blurry photos', run: () => go('review') },
       { label: 'Look for changes', ic: 'refresh', disabled: scanning, run: () => runScan(() => API.rescan()) },
       '-',
       { label: 'Switch library…', ic: 'folder', run: switchLibrary },

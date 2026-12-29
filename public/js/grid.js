@@ -75,9 +75,13 @@ class PhotoGrid {
     this.indexes = null;
     this.lastPicked = null;
     this.focusIndex = 0;
+    // Pictures already on screen are kept, so that new results don't flash or load again.
+    this.spare = new Map([...this.live.values()].map((t) => [Number(t.dataset.id), t]));
+    this.live.clear();
     this.clear();
     this.relayout(anchor);
   }
+  dropSpare() { if (this.spare) for (const t of this.spare.values()) this.drop(t); this.spare = null; }
 
   clear() {
     for (const t of this.live.values()) this.drop(t);
@@ -107,41 +111,59 @@ class PhotoGrid {
     this.rowH = new Float32Array(max);
     this.sectionTop = new Float64Array(sections.length + 1);
     this.sectionFrom = new Int32Array(sections.length + 1);
+    this.rowX = new Float32Array(max);
+    this.sectionX = new Float32Array(sections.length + 1);
+    this.sectionW = new Float32Array(sections.length + 1);
+    const box = { width, target, gap: GAP };
     let row = 0;
     let y = 0;
     let at = 0;
-    sections.forEach((s, si) => {
+    for (let si = 0; si < sections.length;) {
+      // Small groups next to each other share a line instead of leaving most of it empty.
+      let x = 0;
+      let next = si;
+      let from = at;
+      while (headerH && next < sections.length) {
+        const w = Rows.shortWidth(shapes, from, from + sections[next].count, box);
+        const block = Math.max(w, 230);
+        if (!w || x + block > width) break;
+        this.sectionX[next] = x;
+        this.sectionW[next] = block;
+        this.sectionTop[next] = y;
+        this.sectionFrom[next] = from;
+        from += sections[next].count;
+        x += block + 28;
+        next++;
+      }
+      if (next > si + 1) {
+        for (; si < next; si++) {
+          this.rowFrom[row] = at;
+          this.rowTop[row] = y + headerH;
+          this.rowH[row] = target;
+          this.rowX[row] = this.sectionX[si];
+          row++;
+          at += sections[si].count;
+        }
+        y += headerH + target + GAP + 20;
+        continue;
+      }
       this.sectionTop[si] = y;
       this.sectionFrom[si] = at;
+      this.sectionX[si] = 0;
+      this.sectionW[si] = width;
       y += headerH;
-      const end = at + s.count;
-      while (at < end) {
-        // Take photos until the row would come out lower than wanted, then keep
-        // whichever of the two endings is closer to the wanted height.
-        let sum = 0;
-        let i = at;
-        let h = Infinity;
-        while (i < end) {
-          sum += shapes[i] / 100;
-          i++;
-          h = (width - GAP * (i - at - 1)) / sum;
-          if (h <= target) break;
-        }
-        if (h <= target && i - at > 1) {
-          const without = (width - GAP * (i - at - 2)) / (sum - shapes[i - 1] / 100);
-          if (without - target < target - h && without <= target * 1.5) { i--; h = without; }
-        }
-        // A last row that isn't full keeps the normal height and ends early.
-        if (i === end && h > target * 1.25) h = target;
-        this.rowFrom[row] = at;
+      const end = at + sections[si].count;
+      Rows.divide(shapes, at, end, box, (first, h) => {
+        this.rowFrom[row] = first;
         this.rowTop[row] = y;
         this.rowH[row] = h;
         row++;
         y += h + GAP;
-        at = i;
-      }
+      });
+      at = end;
       y += headerH ? 20 : 0;
-    });
+      si++;
+    }
     this.rows = row;
     this.rowFrom[row] = ids.length;
     this.sectionTop[sections.length] = y;
@@ -155,6 +177,12 @@ class PhotoGrid {
 
   offset() { return this.canvas.offsetTop; }
   rowOf(index) { return lastAtMost(this.rowFrom, index, this.rows); }
+  /** The first row at a height; small groups side by side have several. */
+  rowAt(y) {
+    let row = lastAtMost(this.rowTop, Math.max(0, y), this.rows);
+    while (row > 0 && this.rowTop[row - 1] === this.rowTop[row]) row--;
+    return row;
+  }
   /** The photo at a height on screen, and how far its row is from that height. */
   anchor(clientY) {
     if (!this.rows || !this.data.ids.length) return null;
@@ -162,7 +190,7 @@ class PhotoGrid {
     const at = clientY === undefined ? 0 : clientY - box.top;
     if (clientY === undefined && this.scroller.scrollTop < this.offset()) return null; // still at the very top
     const y = this.scroller.scrollTop - this.offset() + at;
-    const row = lastAtMost(this.rowTop, Math.max(0, y), this.rows);
+    const row = this.rowAt(y);
     return { id: this.data.ids[this.rowFrom[row]], from: y - this.rowTop[row], at };
   }
   restore({ id, from = 0, at = 0 }) {
@@ -174,7 +202,7 @@ class PhotoGrid {
   /** First photo at the top edge of the view. */
   topIndex() {
     if (!this.rows) return 0;
-    return this.rowFrom[lastAtMost(this.rowTop, Math.max(0, this.scroller.scrollTop - this.offset() + hereLine(this.scroller)), this.rows)];
+    return this.rowFrom[this.rowAt(this.scroller.scrollTop - this.offset() + hereLine(this.scroller))];
   }
   yOf(index) { return this.rows ? this.rowTop[this.rowOf(index)] : 0; }
   scrollToIndex(index, { center = false } = {}) {
@@ -198,7 +226,7 @@ class PhotoGrid {
   /* -------------------------------- drawing -------------------------------- */
 
   update() {
-    if (!this.rows || !this.canvas.clientWidth) { if (!this.rows) this.clear(); return; }
+    if (!this.rows || !this.canvas.clientWidth) { if (!this.rows) { this.clear(); this.dropSpare(); } return; }
     const top = this.scroller.scrollTop - this.offset();
     const view = this.scroller.clientHeight;
     const first = lastAtMost(this.rowTop, Math.max(0, top - OVERSCAN), this.rows);
@@ -215,7 +243,7 @@ class PhotoGrid {
     const upwards = this.live.size > 0 && from < Math.min(...this.live.keys());
     const fresh = document.createDocumentFragment();
     for (let row = first; row <= last; row++) {
-      let x = 0;
+      let x = this.rowX[row];
       const h = this.rowH[row];
       for (let i = this.rowFrom[row]; i < this.rowFrom[row + 1]; i++) {
         const w = (this.data.shapes[i] / 100) * h;
@@ -232,6 +260,7 @@ class PhotoGrid {
     // Keep the page in reading order, for screen readers and the Tab key.
     if (upwards) this.canvas.prepend(fresh); else this.canvas.append(fresh);
     this.placed = true;
+    this.dropSpare();
     if (racing) this.settle = setTimeout(() => this.load(), 90); else this.load();
     if (this.options.onScroll) this.options.onScroll(this);
   }
@@ -254,18 +283,28 @@ class PhotoGrid {
         fresh.append(h);
         this.paintHeader(s, h);
       }
-      if (isNew || moved) h.style.transform = `translateY(${this.sectionTop[s]}px)`;
+      if (isNew || moved) h.style.cssText = `width:${this.sectionW[s]}px;transform:translate(${this.sectionX[s]}px,${this.sectionTop[s]}px)`;
     }
   }
 
   tile(i) {
     const id = this.data.ids[i];
-    const t = el('div', 'tile');
+    const kept = this.spare && this.spare.get(id);
+    if (kept) this.spare.delete(id);
+    const t = kept || el('div', 'tile');
     t.dataset.id = id;
     t.index = i;
     t.tabIndex = i === this.focusIndex ? 0 : -1;
     t.setAttribute('role', 'button');
     t.setAttribute('aria-label', `Photo${this.dayOf(i) ? `, ${fmtDay(this.dayOf(i))}` : ` ${i + 1}`}`);
+    if (kept) {
+      t.classList.remove('drop-before');
+      const heart = $('.tile-heart', t);
+      if (heart && !this.data.favorites.has(id)) heart.remove();
+      if (!heart && this.data.favorites.has(id)) t.append(el('span', 'tile-heart', icon('heart')));
+      this.paintTile(t, id);
+      return t;
+    }
     const img = el('img');
     img.decoding = 'async';
     img.alt = '';
@@ -373,15 +412,22 @@ class PhotoGrid {
     if (!t) return;
     const i = t.index;
     const row = this.rowOf(i);
-    const across = (r) => { // the photo in another row closest to straight above or below
+    /** The photo closest to straight above (-1) or below (1), also among groups side by side. */
+    const across = (step) => {
+      const middle = (n, r) => { let x = this.rowX[r]; for (let k = this.rowFrom[r]; k < n; k++) x += this.data.shapes[k] * this.rowH[r] / 100 + GAP; return x + this.data.shapes[n] * this.rowH[r] / 200; };
+      let r = row;
+      while (r >= 0 && r < this.rows && this.rowTop[r] === this.rowTop[row]) r += step;
       if (r < 0 || r >= this.rows) return i;
-      const middle = (n, rr) => { let x = 0; for (let k = this.rowFrom[rr]; k < n; k++) x += this.data.shapes[k] * this.rowH[rr] / 100 + GAP; return x + this.data.shapes[n] * this.rowH[rr] / 200; };
       const want = middle(i, row);
+      const top = this.rowTop[r];
       let best = this.rowFrom[r];
-      for (let k = best; k < this.rowFrom[r + 1]; k++) if (Math.abs(middle(k, r) - want) < Math.abs(middle(best, r) - want)) best = k;
+      let off = Infinity;
+      for (; r >= 0 && r < this.rows && this.rowTop[r] === top; r += step) {
+        for (let k = this.rowFrom[r]; k < this.rowFrom[r + 1]; k++) { const d = Math.abs(middle(k, r) - want); if (d < off) { off = d; best = k; } }
+      }
       return best;
     };
-    const to = { ArrowLeft: i - 1, ArrowRight: i + 1, ArrowUp: across(row - 1), ArrowDown: across(row + 1), Home: 0, End: this.data.ids.length - 1 }[e.key];
+    const to = { ArrowLeft: i - 1, ArrowRight: i + 1, ArrowUp: across(-1), ArrowDown: across(1), Home: 0, End: this.data.ids.length - 1 }[e.key];
     if (to !== undefined) {
       e.preventDefault();
       if (to < 0 || to >= this.data.ids.length) return;

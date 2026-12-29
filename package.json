@@ -16,8 +16,8 @@
     "electron": "node scripts/rebuild-native.js electron && electron .",
     "pack": "node scripts/rebuild-native.js electron && electron-builder --dir",
     "dist": "node scripts/build-installer.js",
-    "test:fast": "node scripts/test-parallel.js",
-    "test": "node scripts/rebuild-native.js node && node --test"
+    "test:fast": "node scripts/run-tests.js",
+    "test": "node scripts/rebuild-native.js node && node scripts/run-tests.js"
   },
   "engines": {
     "node": ">=20.9"

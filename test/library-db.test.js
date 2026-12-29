@@ -1,6 +1,6 @@
 'use strict';
 
-const { TMP, photo, newProject, tag, manualTags, rows, byName } = require('./library-helpers');
+const { TMP, photo, newProject, tag, manualTags, rows, byName } = require('../test-support/library');
 const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');

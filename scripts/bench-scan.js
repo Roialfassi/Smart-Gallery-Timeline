@@ -47,7 +47,9 @@ async function main() {
     await page.until("document.readyState === 'complete' && !document.querySelector('#launcher').hidden");
     const scan = await page.js(`(async () => {
       const t0 = performance.now(); const since = () => Math.round(performance.now() - t0);
-      const out = { search: [], frames: [] }; let last = t0; let running = true;
+      const out = { search: [], frames: [], long: [] };
+      // What the page itself was doing in frames over 50 ms; drawing and shader compilation don't show up here.
+      new PerformanceObserver((l) => { for (const e of l.getEntries()) out.long.push({ ms: Math.round(e.duration), blockingMs: Math.round(e.blockingDuration), scripts: e.scripts.map((x) => (x.sourceFunctionName || x.invoker) + ' ' + Math.round(x.duration) + ' ms') }); }).observe({ type: 'long-animation-frame' }); let last = t0; let running = true;
       const watch = (now) => { out.frames.push(now - last); last = now;
         if (!out.firstPhotoMs && document.querySelector('.tile.loaded')) out.firstPhotoMs = since();
         if (running) requestAnimationFrame(watch); };
@@ -68,6 +70,7 @@ async function main() {
       whileScanning: {
         searches: scan.search.length, searchMedianMs: at(scan.search, 0.5), searchP95Ms: at(scan.search, 0.95), searchWorstMs: at(scan.search, 1),
         frameP95Ms: at(scan.frames, 0.95), worstFrameMs: at(scan.frames, 1),
+        longFrames: scan.long.sort((a, b) => b.blockingMs - a.blockingMs).slice(0, 8),
       },
       serverMB: Math.round(rss / 1048576),
     };

@@ -3,6 +3,7 @@
 const { parentPort, workerData } = require('worker_threads');
 const sharp = require('sharp');
 const { Renderer } = require('./renderer');
+const { StoryRenderer } = require('./story-renderer');
 const px = require('./pixels');
 
 /**
@@ -25,7 +26,7 @@ class Cancelled extends Error {}
 const check = () => { if (Atomics.load(flag, 0)) throw new Cancelled(); };
 
 async function renderVideo() {
-  const r = new Renderer(plan);
+  const r = plan.scenes ? new StoryRenderer(plan) : new Renderer(plan);
   await r.init();
   const size = (r.layout.width * r.layout.height * 3) / 2;
   const free = Array.from({ length: POOL }, () => new ArrayBuffer(size));
@@ -41,13 +42,14 @@ async function renderVideo() {
     return free.pop();
   };
 
-  const n = plan.photos.length;
+  const n = plan.scenes ? plan.scenes.length : plan.photos.length;
+  const make = (index) => (plan.scenes ? r.sceneAt(index) : r.photoScene(index));
   const ahead = [];
   let nextIndex = 0;
   const refill = () => {
     while (ahead.length < LOOKAHEAD && nextIndex < n) {
       const index = nextIndex++;
-      ahead.push(r.photoScene(index).catch((e) => ({ skipped: true, index, reason: e.reason || 'undecodable', message: e.message })));
+      ahead.push(make(index).catch((e) => ({ skipped: true, index, reason: e.reason || 'undecodable', message: e.message })));
     }
   };
   const nextPhoto = async () => {
@@ -80,7 +82,7 @@ async function renderVideo() {
   while (scene) {
     await play(scene);
     used.push(scene.index);
-    parentPort.postMessage({ type: 'photo' });
+    if (!plan.scenes || plan.scenes[scene.index].type === 'photo') parentPort.postMessage({ type: 'photo' });
     scene = await nextPhoto();
   }
   if (used.length && r.time.cardFrames) await play(await r.closingScene(used[used.length - 1], used));
@@ -88,11 +90,12 @@ async function renderVideo() {
 }
 
 async function renderStill() {
-  const r = new Renderer(plan);
+  const r = plan.scenes ? new StoryRenderer(plan) : new Renderer(plan);
   await r.init();
   const { index } = workerData;
   let scene;
-  if (index === 'title') scene = await r.titleScene(0);
+  if (plan.scenes) scene = { ...await r.sceneAt(index), still: true }; // the last one ends in black, which says nothing
+  else if (index === 'title') scene = await r.titleScene(0);
   else if (index === 'closing') scene = await r.closingScene(plan.photos.length - 1, plan.photos.map((_, i) => i));
   else {
     scene = await r.photoScene(index);

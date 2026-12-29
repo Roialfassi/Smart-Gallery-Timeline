@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { api, add, newProject } = require('./catalog-helpers');
+const { api, add, newProject } = require('../test-support/catalog');
 
 const home = async (today = '2024-07-10') => (await api('GET', `/api/home?today=${today}`)).body;
 

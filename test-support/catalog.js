@@ -4,7 +4,7 @@
 const http = require('node:http');
 const path = require('path');
 const { before, after } = require('node:test');
-const { TMP, photo, newProject } = require('./library-helpers');
+const { TMP, photo, newProject } = require('./library');
 const { getDb } = require('../src/db/database');
 const { createApp } = require('../src/api/server');
 

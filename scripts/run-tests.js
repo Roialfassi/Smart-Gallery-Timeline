@@ -1,7 +1,13 @@
 'use strict';
 
 /*
- * Runs the whole test suite in independent parallel parts: `npm run test:fast`.
+ * Runs the whole test suite in independent parallel parts: `npm test`.
+ *
+ *   node scripts/run-tests.js [words]   only files whose name contains one of the words
+ *
+ * Tests are the files named test/<name>.test.js and nothing else. Shared set-up lives in
+ * test-support/, because `node --test` treats every file below a folder called "test", and
+ * every file called test-*.js, as a test. test/discovery.test.js keeps it that way.
  *
  * Every test file is its own process with its own temporary folder, so files can
  * run side by side. The slowest file is also split by test name. Tests that share

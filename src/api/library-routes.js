@@ -15,6 +15,8 @@ const events = require('../services/events');
 const memories = require('../services/memories');
 const { exportCopies, checkDestination } = require('../services/exportcopies');
 const { buildJourneys } = require('../services/journeys');
+const analysis = require('../services/analysis/engine');
+const curation = require('../services/analysis/curation');
 
 /**
  * Routes behind search, the photo grid, selections, albums, events and Home. All of
@@ -186,6 +188,27 @@ function libraryRoutes() {
   r.post('/events/split', (req, res) => res.json({ ok: true, ...events.split(Number(req.body.photoId), zoom(req.body)) }));
   r.post('/events/merge', (req, res) => res.json({ ok: true, ...events.merge(Number(req.body.photoId), req.body.direction, zoom(req.body)) }));
   r.post('/events/reset', (req, res) => res.json({ ok: true, ...events.reset(Number(req.body.photoId), zoom(req.body)) }));
+
+  // --- Photo analysis and recommendations. Nothing here changes, hides or deletes a photo. ---
+  r.get('/analysis', (req, res) => res.json(analysis.status()));
+  r.post('/analysis/start', (req, res) => res.json(analysis.start({ only: req.body && req.body.ids ? idList(req.body.ids) : null })));
+  r.post('/analysis/stop', async (req, res) => { await analysis.stop(); res.json(analysis.status()); });
+  r.post('/analysis/mode', async (req, res) => res.json(await analysis.setMode(req.body && req.body.mode)));
+  r.delete('/analysis', async (req, res) => res.json(await analysis.clear()));
+  r.get('/suggestions', async (req, res) => res.json(await curation.suggestions()));
+  r.post('/suggestions/dismiss', (req, res) => { curation.dismiss(req.body.kind, idList(req.body.ids), !!req.body.restore); res.json({ ok: true }); });
+  r.post('/suggestions/pick', (req, res) => {
+    const ids = idList(req.body.ids);
+    if (!ids.includes(req.body.best)) throw fail('VALIDATION_ERROR', 'Choose a photo of the group.');
+    curation.pick(req.body.best, ids);
+    res.json({ ok: true });
+  });
+  r.post('/photos/choice', (req, res) => { curation.choose(idList(req.body.ids), { choice: req.body.choice, protect: req.body.protect }); res.json({ ok: true }); });
+  r.get('/photos/:id/quality', (req, res) => res.json(curation.about(Number(req.params.id)) || {}));
+  r.post('/best', (req, res) => {
+    const ids = idList(req.body && req.body.ids);
+    res.json(curation.best(ids, Math.min(500, Math.max(1, Math.round(Number(req.body.count)) || curation.usual(ids.length)))));
+  });
 
   // --- Home ---
   r.get('/home', (req, res) => {

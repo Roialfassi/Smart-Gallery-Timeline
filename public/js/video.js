@@ -5,6 +5,7 @@
  * The window can be closed meanwhile; the work goes on and says when it is done.
  */
 const VideoMaker = (function () {
+  let storyId = null; // set while the video is made from a story
   const PHASES = { preparing: 'Getting the photos ready…', encoding: 'Making the video…', music: 'Adding music…', saving: 'Saving the video…' };
   let scope = null;
   let d = null; // the open dialog
@@ -24,17 +25,26 @@ const VideoMaker = (function () {
   function open(what) {
     if (running) { scope = scope || what; frame('Creating your video'); progress({ phase: 'preparing' }); return; }
     if (!what.ids.length) { toast('Choose some photos first', true); return; }
-    scope = { ids: what.ids.slice(), title: what.title };
+    storyId = null;
+    scope = { ids: what.ids.slice(), title: what.title, what: what.what };
     const named = /^\d[\d,.]* photos?$/.test(scope.title) || scope.title === Search.q ? '' : scope.title;
     options = { seconds: Prefs.get('seconds'), aspect: '16:9', quality: '720p', crossfade: true, motion: true, titled: true, title: named, music: '' };
     setup();
   }
+  /** Make the video of a story: everything about it was decided there. */
+  const openStory = attempt(async (story) => {
+    if (running) { open(scope); return; }
+    storyId = story.id;
+    scope = { ids: story.doc.scenes.filter((x) => x.photo).map((x) => x.photo), title: story.title };
+    await start();
+  });
   function frame(title) {
     if (d) { $('h2', d).textContent = title; $('.dialog-body', d).innerHTML = ''; return; }
     d = dialog({ title, cls: 'wide video-dialog', onClose: () => { d = null; seq++; if (previewUrl) URL.revokeObjectURL(previewUrl); previewUrl = null; if (running) toast('Still making your video. It will tell you when it’s ready.'); } });
   }
 
   function setup() {
+    if (storyId) { if (d) d.close(); return; } // changed on the story's own page
     frame('Create video');
     const body = $('.dialog-body', d);
     body.innerHTML = `<div class="video-setup"><div class="video-preview"><img alt="Preview of the video" /><div class="scrub"><input type="range" min="0" max="${scope.ids.length + 1}" value="0" aria-label="Preview another photo" /></div></div>
@@ -75,7 +85,7 @@ const VideoMaker = (function () {
       try {
         const e = await API.post('/api/export/estimate', request());
         if (mine !== seq) return;
-        $('#videoEstimate', body).textContent = `${photosText(e.photos)}, ${length(e.durationSeconds)}, about ${Math.max(1, Math.round(e.bytes / 1048576))} MB${e.skipped.length ? `. ${photosText(e.skipped.length)} can’t be used` : ''}`;
+        $('#videoEstimate', body).textContent = `${scope.what ? `From ${scope.what}: ` : ''}${photosText(e.photos)}, ${length(e.durationSeconds)}, about ${Math.max(1, Math.round(e.bytes / 1048576))} MB${e.skipped.length ? `. ${photosText(e.skipped.length)} can’t be used` : ''}`;
         $('#videoStart', body).disabled = false;
         $('.video-preview', body).style.aspectRatio = `${e.width} / ${e.height}`;
         // The opening title, then the photos, then the closing title.
@@ -98,7 +108,7 @@ const VideoMaker = (function () {
 
   const start = attempt(async () => {
     seq++;
-    await API.post('/api/export/mp4', request());
+    if (storyId) await API.post(`/api/stories/${storyId}/export`); else await API.post('/api/export/mp4', request());
     running = true;
     result = null;
     App.setJobBusy('export', true);
@@ -151,11 +161,11 @@ const VideoMaker = (function () {
     const body = $('.dialog-body', d);
     body.innerHTML = `<video class="video-result" src="/api/export/download?inline=1&v=${v}" controls autoplay></video><div class="video-foot"><p>${photosText(result.photos)}${(result.skipped || []).length ? `. ${photosText(result.skipped.length)} couldn’t be included` : ''}</p><span class="spacer"></span></div>`;
     const foot = $('.video-foot', body);
-    foot.append(button('Change and make again', { run: setup }));
+    foot.append(button(storyId ? 'Back to the story' : 'Change and make again', { run: setup }));
     const n = native();
     if (n) foot.append(button('Show in folder', { ic: 'folder', run: attempt(() => n.showItemInFolder(result.path)) }), button('Save as…', { ic: 'download', cls: 'btn btn-primary', run: attempt(async () => { const saved = await n.saveFileAs(result.path, result.fileName); if (saved) toast('Video saved'); }) }));
     else { const a = el('a', 'btn btn-primary', `${icon('download')}<span>Download video</span>`); a.href = `/api/export/download?v=${v}`; a.download = ''; foot.append(a); }
   }
 
-  return { open };
+  return { open, openStory };
 })();

@@ -4,9 +4,9 @@
 
 const ZOOMS = [[0, 'Days'], [8, 'Events'], [16, 'Months'], [20, 'Years']];
 
-/** "12 photos, 340 km" below an event's name. */
+/** "12 photos, 340 km" below an event's name; "4 of 12 photos match" while searching. */
 function eventFacts(g) {
-  const bits = [g.photoCount < g.totalCount ? `${num(g.photoCount)} of ${photosText(g.totalCount)}` : photosText(g.photoCount)];
+  const bits = [g.photoCount < g.totalCount ? `${num(g.photoCount)} of ${photosText(g.totalCount)} match` : photosText(g.photoCount)];
   if (g.km >= 1) bits.push(`${num(Math.round(g.km))} km`);
   return bits.join(', ');
 }
@@ -25,6 +25,16 @@ const EventEdits = {
     toast('Events merged', false, { label: 'Undo', run: attempt(async () => { await API.post('/api/events/split', { photoId: joinedAt, ...at }); then(); }) });
     then();
   },
+  /**
+   * What can be made of an event. While a search shows only part of it, each choice exists
+   * twice, for the matching photos and for the whole event, and says how many that is.
+   */
+  uses(g, at) {
+    const part = g.photoCount < g.totalCount;
+    const item = (label, ic, fn, matching, n) => ({ label: part ? `${label} (${num(n)}${matching ? ' that match' : ' in the whole event'})` : label, ic, run: attempt(async () => fn(await eventScope(g, at, matching))) });
+    const both = (label, ic, fn) => [part && item(label, ic, fn, true, g.photoCount), item(label, ic, fn, false, g.totalCount)];
+    return [...both('Create story', 'story', Actions.makeStory), ...both('Create video', 'video', Actions.makeVideo), ...both('Add to album', 'album', (s) => Actions.addToAlbum(s.ids))].filter(Boolean);
+  },
   menu(anchor, g, at, then, extra = []) {
     const run = (fn) => attempt(fn);
     menu(anchor, [
@@ -34,16 +44,19 @@ const EventEdits = {
       at.calendar ? null : { label: 'Merge with later event', ic: 'merge', run: run(() => EventEdits.merge(g, at, 'next', then)) },
       at.calendar ? null : { label: 'Undo splits and merges here', ic: 'refresh', run: run(async () => { await API.post('/api/events/reset', { photoId: g.coverPhotoId, ...at }); then(); }) },
       '-',
-      { label: 'Create video', ic: 'video', run: run(async () => Actions.makeVideo(await eventScope(g, at))) },
-      { label: 'Add to album…', ic: 'album', run: run(async () => Actions.addToAlbum((await eventScope(g, at)).ids)) },
+      ...EventEdits.uses(g, at),
       { label: 'Never show on Home', ic: 'hide', run: run(async () => { await API.post('/api/memories/hide', { kind: 'range', key: `${g.start.slice(0, 10)}/${g.end.slice(0, 10)}` }); Home.stale(); toast('These days won’t appear on Home'); }) },
     ]);
   },
 };
-/** All photos of an event, start to finish. */
-async function eventScope(g, { mode, step }) {
-  const { ids } = await API.layout({ mode, step, group: g.id, order: 'oldest' });
-  return { ids, title: g.title };
+/**
+ * An event's photos, start to finish: all of them, or with `matching` only those that match
+ * the search. `what` says which, in the words the dialogs use.
+ */
+async function eventScope(g, { mode, step }, matching = false) {
+  const { ids } = await API.layout({ mode, step, group: g.id, order: 'oldest', q: matching ? Search.q : null });
+  const part = ids.length < g.totalCount;
+  return { ids, title: g.title, named: g.custom ? g.title : undefined, what: part ? `the ${photosText(ids.length)} in ${g.title} that match` : `all ${photosText(ids.length)} in ${g.title}` };
 }
 const eventAddress = (g, { mode, step }) => `event/${g.id}/${mode}/${step}`;
 
@@ -73,7 +86,9 @@ const Timeline = (function () {
     build.zoom.id = 'zoomControl';
     const display = segmented([['photos', 'All photos', 'timeline'], ['covers', 'One cover per group', 'album']], Prefs.get('display'), (v) => { const i = active().topIndex(); const from = active(); Prefs.set('display', v); swap(from, i); }, 'Show');
     const options = button('View options', { ic: 'settings', cls: 'icon-btn', iconOnly: true, run: () => viewOptions(options) });
-    bar.append(build.zoom, display, options);
+    build.story = button('Create story', { ic: 'story', cls: 'btn btn-small', title: 'Create a story from the photos that match', run: () => Actions.makeStory({ ids: data.ids, title: Search.q, what: `the ${photosText(data.total)} that match your search` }) });
+    build.story.hidden = true;
+    bar.append(build.story, build.zoom, display, options);
     $('#whenBtn').addEventListener('click', jump);
     grid = new PhotoGrid(scroller, { onOpen: (id, ids) => Viewer.open(id, ids, { onLeave: reveal }), header, onScroll: scrolled });
     cards = new CardGrid(scroller, { render: cover, onScroll: scrolled });
@@ -95,8 +110,10 @@ const Timeline = (function () {
     text.append(title, el('span', 'section-sub', `${flags(g.countries)}${esc([g.title !== g.dateLabel ? g.dateLabel : '', eventFacts(g)].filter(Boolean).join(', '))}`));
     const tools = el('div', 'section-tools');
     const more = button(`More for ${g.title}`, { ic: 'more', cls: 'icon-btn', iconOnly: true, run: () => EventEdits.menu(more, g, at(), () => { stale(); show(); }) });
-    if (g.photoCount > 1) tools.append(button('Play slideshow', { ic: 'play', cls: 'icon-btn', iconOnly: true, run: attempt(async () => Actions.play(await eventScope(g, at()))) }));
-    if (g.isGeo) tools.append(button('Show on map', { ic: 'map', cls: 'icon-btn', iconOnly: true, run: attempt(async () => Actions.showOnMap(await eventScope(g, at()))) }));
+    // These act on what is listed below the heading, and their names say how many that is.
+    const shown = g.photoCount < g.totalCount ? `the ${num(g.photoCount)} that match` : `all ${num(g.photoCount)}`;
+    if (g.photoCount > 1) tools.append(button(`Play ${shown}`, { ic: 'play', cls: 'icon-btn', iconOnly: true, run: attempt(async () => Actions.play(await eventScope(g, at(), true))) }));
+    if (g.isGeo) tools.append(button(`Show ${shown} on the map`, { ic: 'map', cls: 'icon-btn', iconOnly: true, run: attempt(async () => Actions.showOnMap(await eventScope(g, at(), true))) }));
     tools.append(more);
     return [text, tools];
   }
@@ -146,6 +163,7 @@ const Timeline = (function () {
     if (old) old.remove();
     grid.canvas.hidden = covers || !data.total;
     cards.canvas.hidden = !covers || !data.total;
+    build.story.hidden = !Search.q || !data.total;
     $('#ruler').hidden = !data.total;
     $('.toolbar', root).classList.toggle('bare', !data.total);
     const sections = data.groups.map((g) => ({ ...g, count: g.photoCount }));
@@ -302,6 +320,9 @@ const EventPage = (function () {
   let id = null;
   let seq = 0;
   let current = null;
+  let all = null; // every photo of the event, in time order
+  let best = null; // { ids, of, analysed } while only the best are shown
+  let matching = 0; // how many match the search the user came from
 
   function build() {
     if (root) return;
@@ -324,15 +345,34 @@ const EventPage = (function () {
     id = g.id;
     current = id;
     history.replaceState(null, '', `#${eventAddress(g, where)}`);
-    head();
-    grid.setData({ ids: d.ids, shapes: d.shapes, favorites: d.favorites, sections: [{ count: d.ids.length, days: g.days }] }, { anchor: same ? grid.anchor() : null });
+    all = d;
+    matching = 0;
+    if (Search.q) { try { matching = (await API.layout({ mode: where.mode, step: where.step, group: id, q: Search.q })).total; } catch (_) { /* only a remark */ } if (mine !== seq) return; }
+    if (!same) best = null;
+    if (best) best = await API.post('/api/best', { ids: d.ids });
+    if (mine !== seq) return;
+    draw(same ? grid.anchor() : null);
     if (!same) $('#eventScroller').scrollTop = 0;
     drawMap(d.ids, mine);
   }
 
+  /** All photos of the event, or only the best of them. */
+  function draw(anchor) {
+    const at = best ? best.ids.map((photo) => all.ids.indexOf(photo)).filter((i) => i >= 0) : all.ids.map((_, i) => i);
+    head();
+    const days = [];
+    let i = 0;
+    let left = 0;
+    let di = -1;
+    for (const k of at) { while (k >= left) { di++; left += g.days[di][1]; } if (days.length && days[days.length - 1][0] === g.days[di][0]) days[days.length - 1][1]++; else days.push([g.days[di][0], 1]); i++; }
+    grid.setData({ ids: at.map((k) => all.ids[k]), shapes: at.map((k) => all.shapes[k]), favorites: all.favorites, sections: [{ count: i, days }] }, { anchor });
+  }
+
   function head() {
     const h = $('.event-head', root);
-    const scope = () => ({ ids: grid.data.ids, title: g.title });
+    const shown = best ? best.ids.length : g.photoCount;
+    const scope = () => ({ ids: grid.data.ids, title: g.title, what: best ? `the best ${photosText(shown)} of ${g.title}` : `all ${photosText(shown)} in ${g.title}` });
+    const everything = () => ({ ids: all.ids, title: g.title, named: g.custom ? g.title : undefined, what: `all ${photosText(all.ids.length)} in ${g.title}` });
     h.innerHTML = `<p class="event-date">${flags(g.countries)}${esc(g.title !== g.dateLabel ? g.dateLabel : (g.countries || []).map(COUNTRY_NAME).join(', '))}</p>`;
     const back = button('Timeline', { ic: 'left', cls: 'back', run: () => App.go('timeline') });
     const title = button(g.title, { cls: 'event-title', title: 'Rename', run: attempt(() => EventEdits.rename(g, where, load)) });
@@ -345,12 +385,25 @@ const EventPage = (function () {
     ]) });
     more.id = 'eventMore';
     row.append(
-      button('Play slideshow', { ic: 'play', cls: 'btn btn-primary', run: () => Actions.play(scope()) }),
-      button('Create video', { ic: 'video', run: () => Actions.makeVideo(scope()) }));
+      button('Create story', { ic: 'story', cls: 'btn btn-primary', title: `Create a story from all ${photosText(g.photoCount)}`, run: () => Actions.makeStory(everything()) }),
+      button('Play slideshow', { ic: 'play', title: `Play ${scope().what}`, run: () => Actions.play(scope()) }));
     if (g.isGeo) row.append(button(g.km >= 1 ? 'Explore route' : 'Show on map', { ic: g.km >= 1 ? 'route' : 'map', run: () => Actions.showOnMap(scope()) }));
-    row.append(button('Select all', { ic: 'check', run: () => Selection.set(grid.data.ids) }), more);
+    row.append(button(`Select ${best ? 'these' : 'all'} ${num(shown)}`, { ic: 'check', run: () => Selection.set(grid.data.ids) }), more);
     h.prepend(back, title);
-    h.append(row, el('p', 'muted event-facts', eventFacts(g)));
+    h.append(row);
+    const facts = el('p', 'muted event-facts', esc(eventFacts(g)));
+    if (matching && matching < g.photoCount) facts.append(`. ${num(matching)} of them match${matching === 1 ? 'es' : ''} your search; this page shows them all`);
+    h.append(facts);
+    if (g.photoCount >= 12) {
+      const pick = el('div', 'row best-row');
+      pick.append(segmented([['all', `All ${num(g.photoCount)}`], ['best', 'The best']], best ? 'best' : 'all', attempt(async (v) => { best = v === 'best' ? await API.post('/api/best', { ids: all.ids }) : null; draw(null); }), 'Which photos'));
+      if (best) {
+        const unseen = best.of - best.analysed;
+        pick.append(el('span', 'muted', unseen ? `${num(shown)} of ${num(best.of)}, spread over days and places.` : `${num(shown)} of ${num(best.of)}: sharp, varied, and your favorites first.`));
+        if (unseen) pick.append(button('Look at the pictures too', { cls: 'link', title: 'Finds the sharpest of similar shots. Happens on this computer.', run: () => Analysis.start(all.ids, () => { if (App.view === 'event' && best) load(); }) }));
+      }
+      h.append(pick);
+    }
     if (g.isGeo) row.append(el('span', 'spacer'), button(Prefs.get('eventMap') ? 'Hide map' : 'Show map', { cls: 'link map-toggle', run: () => { Prefs.set('eventMap', !Prefs.get('eventMap')); head(); drawMap(grid.data.ids, seq); } }));
   }
 
