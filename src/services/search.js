@@ -4,7 +4,7 @@ const { getDb } = require('../db/database');
 const { countries: countryPhrases } = require('./naming');
 const { countryName } = require('./geocode');
 const { catalogSignature } = require('./signature');
-const { facets } = require('./library');
+const { facets, library } = require('./library');
 
 /**
  * Universal search: turns "Italy 2022" or "Paris favorites" into parts a person can
@@ -56,23 +56,35 @@ const isYear = (w) => /^(19|20)\d\d$/.test(w || '');
 const VISIBLE = "status = 'active' AND date_taken IS NOT NULL AND hidden = 0";
 let vocabCache = { key: null, value: null };
 
+/** Tags with how many visible photos each has, the user's own first. Counted here: joining takes SQLite 100 ms in a large library. */
+function tagCounts(db, visible) {
+  const tags = new Map(db.prepare('SELECT id, name FROM tags').raw().all().map(([id, name]) => [id, { name, count: 0, manual: 0 }]));
+  for (const [photo, tag, source] of db.prepare('SELECT photo_id, tag_id, source FROM photo_tags').raw().iterate()) {
+    if (!visible.has(photo)) continue;
+    const t = tags.get(tag);
+    t.count++;
+    if (source === 'manual') t.manual = 1;
+  }
+  return [...tags.values()].filter((t) => t.count).sort((a, b) => b.manual - a.manual || b.count - a.count || (a.name < b.name ? -1 : 1));
+}
+
 /** Everything in this library that a search can name, with how many photos it has. */
 function vocabulary(db = getDb()) {
   const key = `${db.name}|${catalogSignature(db)}`;
   if (vocabCache.key === key) return vocabCache.value;
   const f = facets(db);
+  const visible = new Set();
+  for (const p of library(db).rows) visible.add(p.id);
   const v = {
     ...f,
     countries: f.countries.map((r) => ({ ...r, code: r.name, name: countryName(r.name) })),
-    tags: db.prepare(
-      `SELECT t.name, COUNT(*) count, SUM(pt.source = 'manual') > 0 manual FROM tags t JOIN photo_tags pt ON pt.tag_id = t.id
-       JOIN photos ON photos.id = pt.photo_id WHERE ${VISIBLE} GROUP BY t.id ORDER BY manual DESC, count DESC`).all(),
+    tags: tagCounts(db, visible),
     albums: db.prepare(
       `SELECT a.id, a.name, COUNT(photos.id) count FROM albums a LEFT JOIN album_photos ap ON ap.album_id = a.id
        LEFT JOIN photos ON photos.id = ap.photo_id AND ${VISIBLE} GROUP BY a.id ORDER BY a.updated_at DESC`).all(),
     events: db.prepare(
       "SELECT photo_id id, step, title name, start_at, end_at FROM event_meta WHERE title IS NOT NULL AND title <> '' AND start_at IS NOT NULL").all(),
-    favorites: db.prepare(`SELECT COUNT(*) FROM photos WHERE ${VISIBLE} AND favorite = 1`).pluck().get(),
+    favorites: db.prepare('SELECT id FROM photos WHERE favorite = 1').pluck().all().filter((id) => visible.has(id)).length,
   };
   // Phrase lookups for parse(), by folded text.
   const phrases = (list) => {
@@ -427,4 +439,40 @@ function suggest(q, { db = getDb(), limit = 8 } = {}) {
     .slice(0, limit).map(({ rank, ...e }) => e); // eslint-disable-line no-unused-vars
 }
 
-module.exports = { parse, toSql, suggest, vocabulary, HOLIDAYS };
+/** Get ready for the first search a moment after the library was shown, instead of during it. */
+let warming = 0;
+function warm() {
+  clearTimeout(warming);
+  warming = setTimeout(() => { try { vocabulary(); } catch (_) { /* closed meanwhile */ } }, 400);
+  warming.unref();
+}
+
+/** Kinds of parts that say when, where or which, rather than what a photo shows. */
+const FACTS = new Set(['date', 'country', 'city', 'camera', 'favorite', 'season', 'folder', 'file', 'near']);
+
+/**
+ * A query as facts to go by and words that describe a picture: "boats on a lake in Italy
+ * 2023" is { words: 'boats on a lake', filter: 'Italy 2023' }. Tags, albums and events count as
+ * facts when named outright (tag:beach) or by several words; a single word such as "beach" is
+ * also something to look for. Without anything to look for, `words` is empty.
+ */
+function describe(q, { db = getDb() } = {}) {
+  const text = String(q || '').slice(0, 500);
+  const parts = parse(text, { db });
+  const source = (p) => text.slice(p.start, p.end);
+  const isFact = (p) => p.not || FACTS.has(p.type) || /^[a-z]+:/i.test(source(p)) || (p.type !== 'text' && /\s/.test(source(p).trim())) || /^"/.test(source(p));
+  const facts = parts.filter(isFact);
+  if (parts.some((p) => p.or) && facts.length) return { words: '', filter: text, parts }; // either-or is for facts; a picture is described in one phrase
+  let rest = text;
+  for (const p of [...facts].reverse()) rest = `${rest.slice(0, p.start)} | ${rest.slice(p.end)}`;
+  // What joined a fact to the rest says nothing without it: "in", "from", "and".
+  const pieces = rest.split('|').map((piece, i) => {
+    const w = piece.trim().split(/\s+/).filter(Boolean);
+    while (w.length && FILLER.has(fold(w[w.length - 1]))) w.pop();
+    while (w.length > 1 && FILLER.has(fold(w[0])) && (i || !/^an?$|^the$/i.test(w[0]))) w.shift();
+    return w.join(' ');
+  }).filter(Boolean);
+  return { words: pieces.join(' ').replace(/[^\p{L}\p{N}\s'-]/gu, ' ').replace(/\s+/g, ' ').trim(), filter: facts.map(source).join(' '), parts };
+}
+
+module.exports = { parse, describe, toSql, suggest, vocabulary, warm, HOLIDAYS };

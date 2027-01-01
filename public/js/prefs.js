@@ -3,7 +3,7 @@
 /* Preferences and "where was I", kept in this browser only. */
 const Prefs = (function () {
   const KEY = 'sgt.prefs';
-  const DEFAULTS = { theme: 'system', rowHeight: 210, order: 'newest', step: 8, mode: 'time', display: 'photos', drawer: false, eventMap: true, viewerInfo: true, seconds: 3, crossfade: true, slideMap: true };
+  const DEFAULTS = { theme: 'system', rowHeight: 210, order: 'newest', step: 8, mode: 'time', display: 'photos', drawer: false, eventMap: true, viewerInfo: true, seconds: 3, crossfade: true, slideMap: true, streets: null, mapBy: 'trip', mapUntagged: true, mapRoutes: true };
   const read = (key, fallback) => {
     try { return JSON.parse(localStorage.getItem(key)) || fallback; } catch (_) { return fallback; }
   };

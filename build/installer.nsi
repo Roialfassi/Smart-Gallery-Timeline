@@ -78,8 +78,8 @@ Var OnlyUnder     ; when set, RemoveListed touches only this folder and below
 Var DeleteFailed
 
 !define MUI_ABORTWARNING
-!define MUI_ICON   "${NSISDIR}\Contrib\Graphics\Icons\modern-install.ico"
-!define MUI_UNICON "${NSISDIR}\Contrib\Graphics\Icons\modern-uninstall.ico"
+!define MUI_ICON   "${ROOT}\build\icon.ico"
+!define MUI_UNICON "${ROOT}\build\icon.ico"
 
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipPageOnUpdate
 !insertmacro MUI_PAGE_WELCOME
@@ -484,6 +484,14 @@ Section "Install"
     Call WaitForAppClosed
   ${EndIf}
 
+  ; A 0.1.x copy has no list of its files. Give it one first: if Setup is cut off while
+  ; removing them, the folder is still known as ours and Setup can be run again.
+  Push $INSTDIR
+  Call IsLegacyInstall
+  Pop $0
+  ${If} $0 == "1"
+    CopyFiles /SILENT "$PLUGINSDIR\legacy-manifest.txt" "$INSTDIR\${MANIFEST_NAME}"
+  ${EndIf}
   Call RemoveOldVersionHere
 
   ; Written before the files, so an interrupted install can be identified,

@@ -345,7 +345,7 @@ test('main: page requests are checked', async (t) => {
   const win = await m.start();
 
   await m.invoke('show-item-in-folder', photo);
-  await assert.rejects(m.invoke('show-item-in-folder', secret), /not in the open project/);
+  await assert.rejects(m.invoke('show-item-in-folder', secret), /not in the open library/);
   assert.deepStrictEqual(m.calls.revealed, [photo]);
 
   const saved = await m.invoke('save-file-as', photo, 'x.jpg');
@@ -367,13 +367,13 @@ test('main: page requests are checked', async (t) => {
 test('main: File commands wait for the page, and diagnostics are copied', async (t) => {
   const m = loadMain(t);
   const win = await m.start();
-  assert.strictEqual(m.menuItem('New Project').enabled, false);
+  assert.strictEqual(m.menuItem('New Library').enabled, false);
   await m.invoke('menu-ready');
-  assert.strictEqual(m.menuItem('New Project').enabled, true);
-  m.menuItem('New Project').click();
+  assert.strictEqual(m.menuItem('New Library').enabled, true);
+  m.menuItem('New Library').click();
   assert.deepStrictEqual(m.calls.sent, [['menu', 'new-project']]);
   win.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
-  assert.strictEqual(m.menuItem('New Project').enabled, false, 'reloading: the old listener is gone');
+  assert.strictEqual(m.menuItem('New Library').enabled, false, 'reloading: the old listener is gone');
   m.menuItem('Copy Diagnostics').click();
   assert.match(m.calls.clipboard, /^Smart Gallery Timeline 0\.2\.0/);
   await m.quit();
@@ -396,4 +396,24 @@ test('main: --smoke-test starts the engine without a window', async (t) => {
   for (let i = 0; i < 100 && m.calls.exit === null; i++) await wait(50);
   assert.strictEqual(win, undefined);
   assert.strictEqual(m.calls.exit, 0);
+});
+
+test('the app keeps its address between starts, since the page keeps its preferences there', async () => {
+  const { listen } = require('../electron/port');
+  const app = { listen: (port, host) => http.createServer().listen(port, host) };
+  const values = { port: 0 };
+  const settings = { get: (k) => values[k], set: (v) => Object.assign(values, v) };
+  const port = (s) => s.address().port;
+  const stop = (s) => new Promise((r) => s.close(r));
+  const first = await listen(app, settings);
+  const known = port(first);
+  assert.strictEqual(values.port, known);
+  const second = await listen(app, settings); // the port is taken: still starts, and remembers the first
+  assert.notStrictEqual(port(second), known);
+  assert.strictEqual(values.port, known);
+  await stop(first);
+  const third = await listen(app, settings);
+  assert.strictEqual(port(third), known);
+  await stop(second);
+  await stop(third);
 });

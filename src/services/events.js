@@ -177,4 +177,36 @@ function reset(photoId, opts) {
   return { groupId: grouping().groupAround(Number(photoId), opts).id };
 }
 
-module.exports = { applyEdits, matchNames, update, split, merge, reset, indexAt };
+/**
+ * Photos got other dates; `moved` is id -> [before, after]. A name goes along with the photos it
+ * was given to, and a join holds only if both its ends went along. Returns what restore() needs.
+ */
+function follow(db, moved) {
+  const before = { meta: [], edits: [] };
+  if (!moved.size) return before;
+  const list = [...moved].sort((a, b) => (a[1][0] < b[1][0] ? -1 : 1));
+  for (const m of db.prepare('SELECT * FROM event_meta WHERE start_at IS NOT NULL').all()) {
+    const mine = list.filter(([, [from]]) => from >= m.start_at && from <= m.end_at).map(([, [, to]]) => to);
+    if (!mine.length) continue;
+    // Those that moved are no longer in the old span, unless they moved within it.
+    const left = db.prepare("SELECT id FROM photos WHERE status = 'active' AND date_taken BETWEEN ? AND ?").pluck().all(m.start_at, m.end_at).filter((id) => !moved.has(id)).length;
+    if (left > mine.length) continue;
+    before.meta.push(m);
+    db.prepare('UPDATE event_meta SET start_at = ?, end_at = ? WHERE photo_id = ? AND step = ?')
+      .run(mine.reduce((a, b) => (b < a ? b : a)), mine.reduce((a, b) => (b > a ? b : a)), m.photo_id, m.step);
+  }
+  const went = new Map(list.map(([, [from, to]]) => [from, to]));
+  for (const e of db.prepare("SELECT * FROM event_edits WHERE kind = 'merge' AND from_at IS NOT NULL").all()) {
+    if (!moved.has(e.photo_id)) continue;
+    before.edits.push(e);
+    if (went.has(e.from_at)) db.prepare("UPDATE event_edits SET from_at = ? WHERE photo_id = ? AND kind = 'merge'").run(went.get(e.from_at), e.photo_id);
+    else db.prepare("DELETE FROM event_edits WHERE photo_id = ? AND kind = 'merge'").run(e.photo_id);
+  }
+  return before;
+}
+function restore(db, { meta, edits }) {
+  for (const m of meta) db.prepare('UPDATE event_meta SET start_at = ?, end_at = ? WHERE photo_id = ? AND step = ?').run(m.start_at, m.end_at, m.photo_id, m.step);
+  for (const e of edits) db.prepare('INSERT OR REPLACE INTO event_edits (photo_id, kind, step, from_at) VALUES (?, ?, ?, ?)').run(e.photo_id, e.kind, e.step, e.from_at);
+}
+
+module.exports = { applyEdits, matchNames, update, split, merge, reset, indexAt, follow, restore };

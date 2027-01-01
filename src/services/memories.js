@@ -5,6 +5,8 @@ const grouping = require('./grouping');
 const { countryName } = require('./geocode');
 const { HOLIDAYS } = require('./search');
 const { library } = require('./library');
+const { folderPhrase } = require('./naming');
+const { coarse } = require('./when');
 
 /**
  * The Home page: photographs worth seeing again. Everything is chosen from the local
@@ -15,7 +17,7 @@ const { library } = require('./library');
  * section ('section', name).
  */
 
-const SECTIONS = ['onThisDay', 'trips', 'forgotten', 'favorites', 'recent', 'yearInReview', 'places', 'collections', 'storyOffer'];
+const SECTIONS = ['onThisDay', 'trips', 'forgotten', 'favorites', 'recent', 'yearInReview', 'places', 'collections', 'storyOffer', 'ideas', 'highlights', 'everyYear'];
 const TRIP_STEP = 8;
 const fail = (errorCode, message, status = 400) => Object.assign(new Error(message), { errorCode, status });
 
@@ -109,11 +111,14 @@ function home({ now = new Date() } = {}) {
   for (const p of rows) {
     const year = p.date_local.slice(0, 4);
     const md = p.date_local.slice(5, 10);
-    put(days, md, p);
+    // Photos of which only the month or year is known belong to no day, and the latter to no season.
+    const known = coarse(p.date_source);
+    if (!known && p.date_source !== 'user-none') put(days, md, p);
     put(years, year, p);
     if (p.country_code) put(countries, p.country_code, p);
     if (p.city) put(cities, p.city, p);
     if (p.favorite) favorites.push(p);
+    if (known) continue;
     if (md >= '06' && md < '09' && !(p.latitude < 0)) put(summers, year, p);
     for (const { h, list } of holidays) if (h.from <= h.to ? md >= h.from && md <= h.to : md >= h.from || md <= h.to) list.push(p);
   }
@@ -144,15 +149,33 @@ function home({ now = new Date() } = {}) {
     .filter((g) => !inRange(g.start, g.end) && g.previewIds.some((id) => !hiddenPhotos.has(id)));
   const trips = groups.filter((g) => g.isTrip).sort((a, b) => (a.start < b.start ? 1 : -1));
   if (want('trips') && trips.length) s.trips = trips.slice(0, 8).map(card);
+  // Without places there are no trips; days with many photos were special too.
+  const big = groups.filter((g) => !g.isTrip && g.photoCount >= 12).sort((a, b) => b.photoCount - a.photoCount).slice(0, 8)
+    .sort((a, b) => (a.start < b.start ? 1 : -1)).map(card);
+  if (want('highlights') && trips.length < 4 && big.length) s.highlights = big;
   // Offered until the first story is made or the offer is turned down.
-  if (s.trips && want('storyOffer') && !db.prepare('SELECT 1 FROM stories LIMIT 1').get()) {
-    result.storyOffer = s.trips.find((t) => t.photoCount >= 20) || [...s.trips].sort((a, b) => b.photoCount - a.photoCount)[0];
+  const candidates = s.trips || big;
+  if (candidates.length && want('storyOffer') && !db.prepare('SELECT 1 FROM stories LIMIT 1').get()) {
+    result.storyOffer = candidates.find((t) => t.photoCount >= 20) || [...candidates].sort((a, b) => b.photoCount - a.photoCount)[0];
+  }
+  if (want('ideas')) s.ideas = { ids: idsOf(pick(favorites.length >= 8 ? favorites : rows, 8, random)), event: candidates[0] || null, located: rows.some((p) => p.latitude !== null) };
+
+  if (want('everyYear')) {
+    // The same month in different years, this month if possible.
+    const months = new Map();
+    for (const p of rows) { if (coarse(p.date_source) === 'year') continue; const m = p.date_local.slice(5, 7); if (!months.has(m)) months.set(m, new Map()); put(months.get(m), p.date_local.slice(0, 4), p); }
+    const now_ = today.slice(5, 7);
+    const best = [...months].filter(([, y]) => y.size >= 3).sort((a, b) => (b[0] === now_) - (a[0] === now_) || b[1].size - a[1].size || (a[0] < b[0] ? -1 : 1))[0];
+    if (best) {
+      s.everyYear = { month: best[0], years: [...best[1]].sort((a, b) => (a[0] < b[0] ? 1 : -1)).slice(0, 12)
+        .map(([year, list]) => ({ year, count: list.length, coverPhotoId: pick(list.some((p) => p.favorite) ? list.filter((p) => p.favorite) : list, 1, random)[0].id, query: `${year}-${best[0]}` })) };
+    }
   }
 
   if (want('forgotten')) {
     // Good-sized moments from more than a year ago that are not already on the page.
     const yearAgo = `${Number(thisYear) - 1}${today.slice(4)}`;
-    const onPage = new Set((s.trips || []).map((t) => t.groupId));
+    const onPage = new Set([...(s.trips || []), ...(s.highlights || [])].map((t) => t.groupId));
     const old = groups.filter((g) => g.end.slice(0, 10) < yearAgo && g.photoCount >= 6 && !onPage.has(g.id));
     if (old.length) s.forgotten = pick(old, 4, random).map(card);
   }
@@ -221,9 +244,26 @@ function home({ now = new Date() } = {}) {
     const best = [...cities].filter(([, l]) => l.length >= 6).map(([city, list]) => ({ city, list, n: yearsIn(list) }))
       .sort((a, b) => b.n - a.n || b.list.length - a.list.length).slice(0, 4);
     for (const { city, list, n } of best) suggest(n > 1 ? `${city} over the years` : `Best of ${city}`, city, 6, list);
+    if (!best.length) {
+      // Without cities, the user's own folders say what photos are about.
+      const sizes = new Map();
+      for (const p of rows) sizes.set(p.folder_name, (sizes.get(p.folder_name) || 0) + 1);
+      const names = [...sizes].sort((a, b) => b[1] - a[1]).filter(([f]) => f && folderPhrase(f)).slice(0, 6).map(([f]) => f);
+      const found = names.map((name) => ({ name, list: rows.filter((p) => p.folder_name && p.folder_name.toLowerCase().includes(name.toLowerCase())) }));
+      for (const { name, list } of found.sort((a, b) => b.list.length - a.list.length).slice(0, 4)) suggest(folderPhrase(name).name, `folder:"${name.replace(/"/g, '')}"`, 6, list);
+    }
     if (out.length) s.collections = out.slice(0, 8);
   }
   return result;
 }
 
-module.exports = { home, hides, hide, unhide, SECTIONS };
+/** Events with enough photos for a good story: trips first, then the largest. */
+function storyIdeas(limit = 24) {
+  const hidden = hides();
+  return grouping.listGroups({}, { mode: 'time', step: TRIP_STEP }).groups
+    .filter((g) => g.photoCount >= 10 && !hidden.ranges.some(([a, b]) => g.start.slice(0, 10) <= b && g.end.slice(0, 10) >= a))
+    .sort((a, b) => b.isTrip - a.isTrip || b.photoCount - a.photoCount).slice(0, limit)
+    .map((g) => ({ groupId: g.id, title: g.title, dateLabel: g.dateLabel, photoCount: g.photoCount, coverPhotoId: g.coverPhotoId }));
+}
+
+module.exports = { home, storyIdeas, hides, hide, unhide, SECTIONS };

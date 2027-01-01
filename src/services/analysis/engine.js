@@ -3,9 +3,9 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { fork } = require('child_process');
-const { getDb, statement, getMeta, setMeta } = require('../../db/database');
+const { getDb, statement, getMeta, setMeta, refusal } = require('../../db/database');
 const thumbnails = require('../thumbnails');
+const { lane } = require('../lane');
 const { VERSION } = require('./features');
 
 /**
@@ -37,18 +37,24 @@ const fail = (errorCode, message, status = 400) => Object.assign(new Error(messa
 
 const MISSING = `p.status = 'active' AND (a.photo_id IS NULL OR a.version <> ${VERSION} OR a.content_hash IS NOT p.content_hash)`;
 
+let counted = null; // { db, changes, version, value }: counting takes 60 ms in a large library
 function counts() {
   const db = getDb();
+  const changes = statement(db, 'SELECT total_changes()').pluck().get();
+  const version = db.pragma('data_version', { simple: true });
+  if (counted && counted.db === db && counted.changes === changes && counted.version === version) return counted.value;
   const total = statement(db, "SELECT COUNT(*) FROM photos WHERE status = 'active'").pluck().get();
-  const missing = statement(db, `SELECT COUNT(*) FROM photos p LEFT JOIN photo_analysis a ON a.photo_id = p.id WHERE ${MISSING}`).pluck().get();
-  return { total, analysed: total - missing };
+  const none = !statement(db, 'SELECT 1 FROM photo_analysis LIMIT 1').get();
+  const missing = none ? total : statement(db, `SELECT COUNT(*) FROM photos p LEFT JOIN photo_analysis a ON a.photo_id = p.id WHERE ${MISSING}`).pluck().get();
+  const bytes = none ? 0 : statement(db, 'SELECT COALESCE(SUM(LENGTH(look)), 0) + COUNT(*) * 110 FROM photo_analysis').pluck().get();
+  const value = { total, analysed: total - missing, bytes };
+  counted = { db, changes, version, value };
+  return value;
 }
 
 function status() {
-  const db = getDb();
-  const bytes = statement(db, 'SELECT COALESCE(SUM(LENGTH(look)), 0) + COUNT(*) * 110 FROM photo_analysis').pluck().get();
   return {
-    mode: mode(), ...counts(), bytes, running: !!run,
+    mode: mode(), ...counts(), running: !!run,
     job: run && { done: run.done, total: run.total, failed: run.failed, waiting: run.waiting },
     last,
   };
@@ -68,31 +74,6 @@ function save(db, photo, r) {
     .run(photo.id, VERSION, photo.content_hash, r.error ? 'failed' : r.source, n(r.sharpness), n(r.detail), n(r.mean), n(r.low), n(r.median), n(r.high), n(r.white), n(r.black),
       r.look ? Buffer.from(r.look, 'base64') : null);
   revision++;
-}
-
-/** One child process, one photo at a time. Replaced if it crashes or hangs on a file. */
-function lane() {
-  let child = null;
-  let settle = null;
-  const start = () => {
-    child = fork(path.join(__dirname, 'worker.js'), [], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true });
-    const own = child;
-    const gone = () => { if (child === own) child = null; if (settle && settle.child === own) settle.done({ error: 'The analysis process stopped' }); };
-    own.on('message', (m) => { if (settle && settle.child === own) settle.done(m); });
-    own.on('exit', gone);
-    own.on('error', gone);
-  };
-  return {
-    analyse(job) {
-      if (!child) start();
-      return new Promise((resolve) => {
-        const timer = setTimeout(() => { if (child) child.kill(); }, PHOTO_TIMEOUT_MS);
-        settle = { child, done: (m) => { clearTimeout(timer); settle = null; resolve(m); } };
-        child.send(job, (e) => { if (e && settle) settle.done({ error: e.message }); });
-      });
-    },
-    stop() { if (child) child.kill(); },
-  };
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -121,7 +102,7 @@ async function work(job, ids) {
       if (job.stopped) return;
       const preview = thumbnails.thumbFile(photo.content_hash, 'GRID', photo.orientation);
       const files = [{ path: photo.file_path, source: 'file' }, { path: preview, source: 'preview' }].filter((f) => fs.existsSync(f.path));
-      const r = files.length ? await l.analyse({ id: photo.id, files, format: photo.format }) : { error: 'out of reach', skip: true };
+      const r = files.length ? await l.ask({ id: photo.id, files, format: photo.format }) : { error: 'out of reach', skip: true };
       if (job.stopped && r.error) return; // ended by us, not by the photo
       if (r.error) job.failed++;
       if (!r.skip) job.unsaved.push([photo, r]); // out of reach isn't the photo's fault: try again next time
@@ -145,7 +126,7 @@ function start({ only = null, quiet = false } = {}) {
     return status();
   }
   if (run || !ids.length) return status();
-  const job = run = { done: 0, total: ids.length, failed: 0, waiting: null, stopped: false, queue: [], lanes: Array.from({ length: LANES }, lane), unsaved: [], savedAt: Date.now() };
+  const job = run = { done: 0, total: ids.length, failed: 0, waiting: null, stopped: false, queue: [], lanes: Array.from({ length: LANES }, () => lane(path.join(__dirname, 'worker.js'), [], { timeout: PHOTO_TIMEOUT_MS })), unsaved: [], savedAt: Date.now() };
   last = null;
   job.promise = (async () => {
     try {
@@ -160,7 +141,7 @@ function start({ only = null, quiet = false } = {}) {
       }
       last = { ended: job.stopped ? 'stopped' : 'complete', done: job.done, failed: job.failed };
     } catch (e) {
-      last = { ended: 'failed', message: e.message, done: job.done };
+      last = { ended: 'failed', message: (refusal(e) || e).message, done: job.done };
     } finally {
       for (const l of job.lanes) l.stop();
       if (run === job) run = null;
@@ -201,6 +182,7 @@ function resume() { if (mode() === 'auto') start({ quiet: true }); }
 module.exports = {
   MODES, status, start, stop, setMode, clear, resume, mode,
   revision: () => revision,
+  running: () => !!run,
   touch: () => { lastRequest = Date.now(); },
   waitFor: (fn) => { blocked = fn; },
   idle: () => (run ? run.promise : Promise.resolve()),

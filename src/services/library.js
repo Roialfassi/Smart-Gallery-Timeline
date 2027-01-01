@@ -12,7 +12,7 @@ const { catalogSignature, photosSignature } = require('./signature');
  */
 
 // Read by position in library() below: keep the two in step.
-const COLS = 'id, date_taken, date_local, folder_name, country_code, city, latitude, longitude, width, height, camera_model, camera_make, favorite';
+const COLS = 'id, date_taken, date_local, folder_name, country_code, city, latitude, longitude, width, height, camera_model, camera_make, favorite, date_source';
 const AWAY_KM = 100;
 
 let current = { key: null };
@@ -31,7 +31,7 @@ function library(db = getDb()) {
     rows.push({
       id: r[0], date_taken: r[1], date_local: r[2] || r[1], folder_name: share(r[3]), country_code: share(r[4]), city: share(r[5]),
       latitude: r[6], longitude: r[7], width: r[8], height: r[9], camera_model: share(r[10]), camera_make: share(r[11]),
-      favorite: r[12], t: Date.parse(r[1]),
+      favorite: r[12], date_source: share(r[13]), t: Date.parse(r[1]),
     });
   }
   current = { key, db, rows, facets: null, home: undefined, away: null, scales: new Map() };

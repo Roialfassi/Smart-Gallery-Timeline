@@ -1,10 +1,13 @@
 'use strict';
 
+const path = require('path');
+const runtimePaths = require('../runtime-paths');
 const { getDb } = require('../db/database');
 const config = require('../config');
 const { haversine } = require('./spatial');
 const { buildFilters } = require('../api/queries');
-const { place: placeOf, dateRangeLabel } = require('./naming');
+const { place: placeOf, dateRangeLabel, monthsLabel } = require('./naming');
+const { coarse } = require('./when');
 const { countryName } = require('./geocode');
 
 const { library, home: findHome, awayFlags, matching, reset: resetLibrary } = require('./library');
@@ -21,6 +24,7 @@ const events = require('./events');
  *
  *   time       mode -> break when Δt > tau(scale)
  *   spacetime  mode -> break when Δt > tau(scale)  OR  Δd > delta(scale)
+ *   trip       mode -> stays in one country, for the map; see segmentTrips
  *
  * Both tau and delta grow monotonically with scale, so widening only ever MERGES
  * neighbouring groups and narrowing only ever SPLITS them — the zoom never
@@ -38,7 +42,7 @@ const PHOTO_COLS =
   'id, file_name, folder_name, date_taken, date_local, date_source, tz_offset, country_code, ' +
   'latitude, longitude, camera_make, camera_model, width, height, format, writable';
 
-const MODES = new Set(['time', 'spacetime']);
+const MODES = new Set(['time', 'spacetime', 'trip']);
 // Share of a group's photos whose folders must name the same place before a
 // time-mode group is titled with it instead of its dates.
 const PLACE_TITLE_MIN_SHARE = 0.6;
@@ -94,6 +98,66 @@ function segmentByScale(rows, { mode, tau, delta }) {
     if (p.latitude != null) prevGeo = p;
   }
   return groups;
+}
+
+const HOUR_MS = 3600e3;
+/** Countries one walks into from the one around them: a visit to the Vatican is part of a trip to Italy. */
+const WITHIN = { VA: 'IT', SM: 'IT', MC: 'FR' };
+const TRIP = { NEAR: 72 * HOUR_MS, PAUSE: 8 * 24 * HOUR_MS, STRAY: 12 * HOUR_MS, FEW: 5, LONG: 45 * 24 * HOUR_MS };
+
+/**
+ * Cut time-ordered `rows` the way people talk about their photos: "Thailand, March 2016" (pure).
+ * A group is a stay in one country, also across the end of a month. Life at home, and a stay of
+ * more than 45 days, goes by month. A few hours across a border don't end a stay. Photos without
+ * a location belong to the nearest within three days that has one; where there is none, a pause
+ * longer than `tau` ends a group, but a few everyday photos now and then are gathered by month. `away` has a flag for each row, or is null when no home is known.
+ * Returns `breaks`, where breaks[i] means "a group starts at row i".
+ */
+function segmentTrips(rows, { away = null, tau = TRIP.NEAR } = {}) {
+  const n = rows.length;
+  const breaks = new Uint8Array(n + 1);
+  const near = new Int32Array(n).fill(-1);
+  for (let i = 0, last = -1; i < n; i++) { if (rows[i].latitude != null) last = i; if (last >= 0 && rows[i].t - rows[last].t <= TRIP.NEAR) near[i] = last; }
+  for (let i = n - 1, next = -1; i >= 0; i--) {
+    if (rows[i].latitude != null) next = i;
+    if (next >= 0 && rows[next].t - rows[i].t <= TRIP.NEAR && (near[i] < 0 || rows[next].t - rows[i].t < rows[i].t - rows[near[i]].t)) near[i] = next;
+  }
+  // The country of each row, null where unknown. At sea it is the one before.
+  const land = new Array(n);
+  let known = '';
+  for (let i = 0; i < n; i++) { if (near[i] >= 0) { known = rows[near[i]].country_code || known; land[i] = known; } else land[i] = null; }
+  const runs = [];
+  for (let i = 0; i < n; i++) { const r = runs[runs.length - 1]; if (r && r.land === land[i]) r.to = i; else runs.push({ land: land[i], from: i, to: i }); }
+  for (let k = 1; k < runs.length - 1; k++) {
+    const [a, r, b] = [runs[k - 1], runs[k], runs[k + 1]];
+    if (r.land === null || a.land === null || a.land !== b.land || (WITHIN[r.land] !== a.land && rows[r.to].t - rows[r.from].t > TRIP.STRAY) || rows[b.from].t - rows[a.to].t > TRIP.NEAR) continue;
+    for (let i = r.from; i <= r.to; i++) land[i] = a.land;
+    b.from = a.from; // one stay now, which the next stray is measured against
+  }
+
+  const month = (i) => rows[i].date_local.slice(0, 7);
+  const out = (i) => (away && near[i] >= 0 ? away[near[i]] : 1);
+  let from = 0;
+  const close = (to) => { // rows from..to-1 are one stay
+    const atHome = away && land[from] !== null && !out(from);
+    if (atHome || rows[to - 1].t - rows[from].t > TRIP.LONG) for (let i = from + 1; i < to; i++) if (month(i) !== month(i - 1)) breaks[i] = 1;
+    from = to;
+  };
+  for (let i = 1; i < n; i++) {
+    const gap = rows[i].t - rows[i - 1].t;
+    const pause = land[i] === null ? gap > tau : gap > TRIP.PAUSE && month(i) !== month(i - 1);
+    if (land[i] !== land[i - 1] || out(i) !== out(i - 1) || pause) { breaks[i] = 1; close(i); }
+  }
+  if (n) { breaks[0] = 1; close(n); }
+  // Everyday photos without a location, a few now and then, are one group for each month.
+  for (let a = 0, b = 0; b < n; b = next(b)) {
+    const end = next(b);
+    const small = land[b] === null && end - b < TRIP.FEW;
+    if (small && b > a && month(b) === month(b - 1) && rows[b].folder_name === rows[b - 1].folder_name) breaks[b] = 0;
+    else a = small ? b : end; // where a group that may still grow began
+  }
+  return breaks;
+  function next(i) { let k = i + 1; while (k < n && !breaks[k]) k++; return k; }
 }
 
 /* ------------------------------ summaries / labels ------------------------ */
@@ -163,33 +227,78 @@ function whereabouts(photos) {
   return null;
 }
 
-function makeCard(photos, scale, mode, home) {
+/**
+ * The library's own folder, when photos of many occasions lie directly in it. Its name ("Me",
+ * "Photos 2010-2024") would be the title of every event. A folder that is one trip keeps it.
+ * `mixed` are all the folders like that: without a location nothing else tells them from an occasion.
+ */
+const ONE_TRIP_MS = 60 * 86400000;
+function sharedFolder(rows) {
+  const active = runtimePaths.getActive();
+  if (!active) return null;
+  const name = path.basename(active.baseDir);
+  const first = rows.find((p) => p.folder_name === name);
+  const last = rows.findLast((p) => p.folder_name === name);
+  return first && last.t - first.t > ONE_TRIP_MS ? name : null;
+}
+function mixedFolders(rows) {
+  const first = new Map();
+  const mixed = new Set();
+  for (const p of rows) { if (!first.has(p.folder_name)) first.set(p.folder_name, p.t); else if (p.t - first.get(p.folder_name) > ONE_TRIP_MS) mixed.add(p.folder_name); }
+  return mixed;
+}
+
+/** What a stay is called on the map: its city if it was mostly one, else the country, and the months. */
+function stayName(photos, start, end) {
+  const codes = new Set(photos.map((p) => p.country_code));
+  const located = photos.filter((p) => p.country_code).map((p) => ({ city: p.city, country_code: codes.has(WITHIN[p.country_code]) ? WITHIN[p.country_code] : p.country_code }));
+  const counts = new Map();
+  for (const p of located) if (p.city) counts.set(p.city, (counts.get(p.city) || 0) + 1);
+  const [city, n] = [...counts].sort((a, b) => b[1] - a[1])[0] || [null, 0];
+  // One stop across a border doesn't make it a trip to two countries.
+  const main = uniqueCountries(located).find((code) => located.filter((p) => p.country_code === code).length >= located.length * 0.8);
+  const name = n >= located.length * 0.8 ? city : main ? countryName(main) : located.length ? placeOf(located.map(({ country_code }) => ({ country_code }))).name : null;
+  return name && `${name}, ${monthsLabel(start, end)}`;
+}
+
+/** 'month' or 'year' if no more than that is known of the dates of all these photos. */
+function onlyKnown(photos) {
+  const first = coarse(photos[0].date_source);
+  return first && photos.every((p) => coarse(p.date_source) === first) ? first : null;
+}
+
+/** How the dates of these photos read when no more than the month or year is known, else null. */
+const coarseLabel = (photos) => { const only = onlyKnown(photos); return only && calendarLabel(photos[0].date_local || photos[0].date_taken, only); };
+
+function makeCard(photos, scale, mode, home, except, mixed) {
   const last = photos[photos.length - 1];
   // Shown to people, so local to where the photos were taken; ordering uses UTC.
   const start = photos[0].date_local || photos[0].date_taken;
   const end = last.date_local || last.date_taken;
-  const { name: folderPlace, share } = placeOf(photos);
+  const { name: folderPlace, share } = placeOf(photos, { except });
   const geo = geoSummary(photos);
   const where = geo.geoCount ? whereabouts(photos) : null;
   // What the folder says beats the map ("Grandma's house"); the map beats "Area".
   const place = share >= PLACE_TITLE_MIN_SHARE || !where ? folderPlace : where.name;
   const away = !!(where && home && geo.centroid &&
     haversine(geo.centroid.lat, geo.centroid.lon, home.latitude, home.longitude) > 100000);
-  const dateLabel = scale.calendar
-    ? calendarLabel(start, scale.calendar)
+  const only = onlyKnown(photos);
+  const dateLabel = scale.calendar || only
+    ? calendarLabel(start, scale.calendar === 'year' ? 'year' : only || scale.calendar)
     : dateRangeLabel(start, end, { latitude: geo.centroid ? geo.centroid.lat : null });
   // In space+time the place leads (qualified by dates in the sub-line). In time
   // mode the date range is the title unless the photos' folders clearly agree
   // on a place ("London England Weekend 2022" -> "London, United Kingdom") or
   // they were taken away from home.
-  // Either way the group must be geotagged: without a location a folder word
-  // is as likely "Phone Dump" or "Camera Roll" as a place.
-  const named = !scale.calendar && geo.geoCount > 0 &&
-    (mode === 'spacetime' || share >= PLACE_TITLE_MIN_SHARE || away);
+  // Without a location only the folder can name it ("Noa's birthday"), and only when that
+  // folder is about this one occasion rather than a place where everything is kept.
+  const named = !scale.calendar && (geo.geoCount > 0
+    ? mode === 'spacetime' || share >= PLACE_TITLE_MIN_SHARE || away
+    : share >= PLACE_TITLE_MIN_SHARE && photos.filter((p) => !mixed.has(p.folder_name)).length >= photos.length * PLACE_TITLE_MIN_SHARE);
   const days = Math.round((Date.parse(end.slice(0, 10)) - Date.parse(start.slice(0, 10))) / 86400000) + 1;
   return {
     id: `g${photos[0].id}`,
-    title: named ? place : dateLabel,
+    title: (mode === 'trip' && !only && stayName(photos, start, end)) || (named ? place : dateLabel),
     place,
     dateLabel,
     start,
@@ -202,6 +311,7 @@ function makeCard(photos, scale, mode, home) {
     centroid: geo.centroid,
     bbox: geo.bbox,
     km: geo.km,
+    undated: photos.filter((p) => p.date_source === 'file').length > photos.length / 2, // dates are those of the files
     isGeo: geo.geoCount > 0,
     isTrip: !scale.calendar && photos.length >= 5 && geo.geoCount > 0 && (away || (named && days > 1)),
     custom: false,
@@ -230,7 +340,9 @@ function groupsAt(db, mode, scale) {
   const { rows } = lib;
   const breaks = new Uint8Array(rows.length + 1);
   let at = 0;
-  const auto = segmentByScale(rows, { mode, tau: scale.calendar ? Infinity : scale.tau, delta: scale.delta });
+  const trips = mode === 'trip' && !scale.calendar;
+  const auto = trips ? [] : segmentByScale(rows, { mode, tau: scale.calendar ? Infinity : scale.tau, delta: scale.delta });
+  if (trips) breaks.set(segmentTrips(rows, { away: awayFlags(db), tau: scale.tau }));
   const unit = scale.calendar === 'year' ? 4 : 7;
   const month = (p) => p.date_local.slice(0, unit);
   // Leaving home or coming back ends a group even when photos are taken every day.
@@ -245,6 +357,11 @@ function groupsAt(db, mode, scale) {
     }
     at += run.length;
   }
+  // What is only known to the month or year stands apart from what is known to the day.
+  if (scale.calendar !== 'year') {
+    const known = (i) => { const c = coarse(rows[i].date_source); return scale.calendar && c === 'month' ? null : c; };
+    for (let i = 1; i < rows.length; i++) if (known(i) !== known(i - 1)) breaks[i] = 1;
+  }
   if (!scale.calendar) events.applyEdits(db, rows, breaks, scale.step);
 
   const groups = [];
@@ -255,9 +372,11 @@ function groupsAt(db, mode, scale) {
   }
   for (const [i, meta] of events.matchNames(db, groups, !!scale.calendar)) groups[i].meta = meta;
   const home = findHome(db);
+  const except = sharedFolder(rows);
+  const mixed = scale.calendar ? null : mixedFolders(rows);
   for (const g of groups) {
     const photos = rows.slice(g.from, g.to);
-    g.card = makeCard(photos, scale, mode, home);
+    g.card = makeCard(photos, scale, mode, home, except, mixed);
     if (g.meta && g.meta.title) Object.assign(g.card, { title: g.meta.title, custom: true });
     if (g.meta && g.meta.cover_photo_id && photos.some((p) => p.id === g.meta.cover_photo_id)) {
       g.card.coverPhotoId = g.meta.cover_photo_id;
@@ -402,4 +521,4 @@ function groupAround(photoId, { mode = 'time', step } = {}) {
   };
 }
 
-module.exports = { shape, buildGroups, listGroups, layout, groupPhotos, groupAround, resolveScale, segmentByScale, _resetCache };
+module.exports = { shape, buildGroups, listGroups, layout, groupPhotos, groupAround, resolveScale, segmentByScale, segmentTrips, coarseLabel, _resetCache };

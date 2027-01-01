@@ -18,7 +18,7 @@ const { buildFilters } = require('../api/queries');
 const round6 = (n) => Math.round(n * 1e6) / 1e6;
 
 /** Whether a photo's time is a recorded one (NULL marks pre-migration EXIF rows). */
-const hasExactTime = (p) => p.date_source == null || p.date_source === 'exif';
+const hasExactTime = (p) => p.date_source == null || p.date_source === 'exif' || p.date_source === 'user';
 
 /**
  * Split photos into travel segments (pure).

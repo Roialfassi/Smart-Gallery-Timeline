@@ -49,6 +49,16 @@ function largestEmbeddedJpeg(buf) {
   return previews.get(buf);
 }
 
+/** Sensor data is often packed as lossless JPEG (C3), which looks like a wide preview and can't be decoded. */
+function isLossless(buf, start) {
+  for (let i = start + 2; i < buf.length - 4 && buf[i] === 0xff;) {
+    const marker = buf[i + 1];
+    if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) return marker > 0xc2;
+    i += 2 + buf.readUInt16BE(i + 2);
+  }
+  return false;
+}
+
 async function findLargestJpeg(buf) {
   let best = null;
   let bestW = 0;
@@ -56,6 +66,7 @@ async function findLargestJpeg(buf) {
   for (let i = buf.indexOf(0xff); i !== -1 && i < buf.length - 3; i = buf.indexOf(0xff, i + 1)) {
     if (buf[i + 1] !== 0xd8 || buf[i + 2] !== 0xff) continue;
     if (++seen > MAX_JPEG_CANDIDATES) break;
+    if (isLossless(buf, i)) continue;
     try {
       const m = await sharp(buf.subarray(i), { failOn: 'none' }).metadata();
       if (m.format === 'jpeg' && m.width > bestW) { best = i; bestW = m.width; }

@@ -121,6 +121,7 @@ function stats() {
   const cities = f.cities.slice(0, 200).map((c) => ({ name: c.name, code: c.code, n: c.count }));
   const cameras = f.cameras.map((c) => ({ model: c.name, n: c.count }));
   const years = f.years.map((y) => ({ year: y.name, n: y.count }));
+  const folders = f.folders.slice(0, 200).map((x) => ({ name: x.name, n: x.count }));
   // Most-used tags first. `auto` marks tags with no user-added link (purely
   // folder-derived), so the UI can list the user's own tags ahead of them.
   const tags = db.prepare(
@@ -130,7 +131,7 @@ function stats() {
   ).all();
   const missing = db.prepare("SELECT COUNT(*) n FROM photos WHERE status='missing'").get().n;
   const favorites = db.prepare(`SELECT COUNT(*) FROM photos WHERE status = 'active' AND hidden = 0 AND favorite = 1`).pluck().get();
-  return { ...base, missing, favorites, countries, cities, cameras, years, tags };
+  return { ...base, missing, favorites, countries, cities, cameras, years, folders, tags };
 }
 
 /**

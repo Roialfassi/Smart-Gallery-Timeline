@@ -64,7 +64,7 @@ test('project switch is refused while a scan/import job runs', async () => {
   const job = runProgressJob(() => new Promise((r) => { release = r; }));
   const blocked = await api('POST', '/api/projects/open', { baseDir: OTHER });
   assert.strictEqual(blocked.status, 409);
-  assert.match(blocked.body.message, /finish before switching projects/);
+  assert.match(blocked.body.message, /finish before switching libraries/);
   assert.strictEqual(project.getActive().baseDir, path.resolve(PROJ), 'catalog stays on the job\'s project');
 
   release({ added: 0 });

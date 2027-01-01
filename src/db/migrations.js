@@ -193,11 +193,91 @@ function analysisAndStories(db) {
   `);
 }
 
+/**
+ * Searching by content, corrections of suggestions, story drafts and the user's own
+ * judgement of recommendations. photo_vectors can be worked out again; the rest can't.
+ */
+function discoveryAndDrafts(db) {
+  db.exec(`
+    -- By content, so that a moved or copied photo is never looked at twice.
+    CREATE TABLE photo_vectors (
+      content_hash TEXT NOT NULL,
+      model        TEXT NOT NULL,          -- of services/discovery/model.js
+      vector       BLOB,                   -- 512 bytes; NULL when the picture could not be read
+      common       REAL,                   -- how well everyday words fit it, see relevance.js
+      PRIMARY KEY (content_hash, model)
+    ) WITHOUT ROWID;
+
+    ALTER TABLE photo_choices ADD COLUMN intended TEXT; -- 'dark', 'soft' or 'dark,soft': meant to be like this
+    -- Photos the user said are not shots of one moment, smaller id first.
+    CREATE TABLE photos_apart (
+      a INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+      b INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+      PRIMARY KEY (a, b)
+    ) WITHOUT ROWID;
+    CREATE INDEX idx_photos_apart_b ON photos_apart(b);
+    -- One row for each time the user chose among similar shots: how the choice differed from the rest.
+    CREATE TABLE taste (id INTEGER PRIMARY KEY, at TEXT NOT NULL, photo_id INTEGER, differences TEXT NOT NULL);
+
+    ALTER TABLE stories ADD COLUMN source BLOB;         -- ids of every photo it was made from, in time order, 32 bits each
+    ALTER TABLE stories ADD COLUMN facts TEXT;          -- JSON: titles to choose from, dates and route of those photos
+    CREATE TABLE story_drafts (
+      id         INTEGER PRIMARY KEY,
+      story_id   INTEGER NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL,
+      kind       TEXT NOT NULL,            -- 'kept' (what was there before) | 'other' | 'calm' | 'lively'
+      title      TEXT NOT NULL,
+      doc        TEXT NOT NULL
+    );
+    CREATE INDEX idx_story_drafts_story ON story_drafts(story_id);
+
+    -- Filled only while the user judges the recommendations. Never leaves the computer.
+    CREATE TABLE evaluation (id INTEGER PRIMARY KEY, at TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL);
+  `);
+}
+
+/** Photos the user said don't show what was searched for. By content, so that it survives a moved file. */
+function visualCorrections(db) {
+  db.exec(`
+    CREATE TABLE visual_rejections (
+      words        TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      at           TEXT NOT NULL,
+      PRIMARY KEY (words, content_hash)
+    ) WITHOUT ROWID;
+  `);
+}
+
+/** Where a photo was taken, said by the user because the file doesn't know. */
+function placesByHand(db) {
+  db.exec('ALTER TABLE photos ADD COLUMN placed INTEGER NOT NULL DEFAULT 0');
+}
+
+/** Corrected places and dates: the user's word stands in photos, what the file says is kept here. */
+function recordedValues(db) {
+  const columns = 'latitude, longitude, country_code, city, date_taken, date_local, tz_offset, tz_source, date_source';
+  db.exec(`
+    ALTER TABLE photos ADD COLUMN dated INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE photo_recorded (
+      photo_id     INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+      latitude REAL, longitude REAL, country_code TEXT, city TEXT,
+      date_taken TEXT, date_local TEXT, tz_offset TEXT, tz_source TEXT, date_source TEXT
+    );
+    -- Until now a place could only be given to photos without one.
+    INSERT INTO photo_recorded (photo_id, ${columns})
+      SELECT id, NULL, NULL, NULL, NULL, date_taken, date_local, tz_offset, tz_source, date_source FROM photos WHERE placed = 1;
+  `);
+}
+
 const MIGRATIONS = [
   { version: 1, name: 'baseline', up: baseline },
   { version: 2, name: 'local dates, favourites, albums and event edits', up: libraryAndAlbums },
   { version: 3, name: 'cities and lasting event corrections', up: citiesAndEvents },
   { version: 4, name: 'photo analysis and stories', up: analysisAndStories },
+  { version: 5, name: 'search by content, corrections and story drafts', up: discoveryAndDrafts },
+  { version: 6, name: 'corrections of searches by content', up: visualCorrections },
+  { version: 7, name: 'places given by the user', up: placesByHand },
+  { version: 8, name: 'corrected places and dates', up: recordedValues },
 ];
 
 module.exports = { MIGRATIONS, DATE_LOCAL_SQL };

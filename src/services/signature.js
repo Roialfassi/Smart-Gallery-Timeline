@@ -27,10 +27,11 @@ function read(db) {
       (SELECT COUNT(*) || '/' || TOTAL(photo_id * 1000003 + cluster_id) FROM photo_clusters) nc,
       (SELECT COUNT(*) || '/' || TOTAL((photo_id * 1000003.0 + position) * album_id) FROM album_photos) na,
       (SELECT COALESCE(GROUP_CONCAT(id || updated_at || name), '') FROM albums) al,
-      (SELECT value FROM meta WHERE key = 'events_revision') ev
+      (SELECT value FROM meta WHERE key = 'events_revision') ev,
+      (SELECT value FROM meta WHERE key = 'places_revision') pl
   `).get();
   const [visible, favorites] = String(r.n).split('|'); // all null in an empty library
-  const photos = `${visible}:${r.ev}`;
+  const photos = `${visible}:${r.ev}:${r.pl}`;
   last = { db, changes, version, photos, all: `${photos}:${favorites}:${r.nt}:${r.nc}:${r.na}:${r.al}` };
   return last;
 }

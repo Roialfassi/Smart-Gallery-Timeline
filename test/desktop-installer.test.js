@@ -190,6 +190,22 @@ test('upgrade from 0.1.x in its own folder: replaced in place', opts, async () =
   assert.strictEqual(fs.existsSync(dir), false);
 });
 
+test('upgrade from 0.1.x cut off while the old files are removed: Setup can simply be run again', opts, async () => {
+  const many = Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`resources/app/node_modules/m${i % 60}/${i}.js`, 'v1']));
+  compile('3.0.0', V2, [EXE, ...Object.keys(V1), ...Object.keys(many)]);
+  const dir = path.join(work, APP);
+  write(dir, { ...V1, ...many, [UNINST]: 'old uninstaller', 'my notes.txt': 'mine' });
+  fs.copyFileSync(PING, path.join(dir, EXE));
+  const setup = spawn(setups['3.0.0'], ['/S', `/D=${dir}`], { windowsVerbatimArguments: true });
+  const ended = new Promise((r) => setup.once('exit', r));
+  while (fs.existsSync(path.join(dir, EXE)) && setup.exitCode === null) await new Promise((r) => setTimeout(r, 1));
+  setup.kill();
+  await ended;
+  assert.ok(!fs.existsSync(path.join(dir, 'resources', 'app', 'new.js')), 'it was cut off before the new files');
+  assert.strictEqual(install(setups['3.0.0'], dir), 0);
+  assert.deepStrictEqual(tree(dir), [EXE, UNINST, 'install-manifest.txt', 'my notes.txt', ...Object.keys(V2).map((f) => path.normalize(f))].sort());
+});
+
 test('installer: refuses an app-named folder that holds something else', opts, () => {
   const dir = path.join(work, APP);
   write(dir, UNRELATED);
@@ -243,4 +259,28 @@ test('a running app blocks install and uninstall without changing anything', opt
   }
   await uninstall(dir);
   assert.strictEqual(fs.existsSync(dir), false);
+});
+
+test('the program and Setup have the app’s own icon, in the sizes Windows asks for', () => {
+  const root = path.join(__dirname, '..');
+  const ico = fs.readFileSync(path.join(root, require('../package.json').build.win.icon));
+  const sizes = Array.from({ length: ico.readUInt16LE(4) }, (_, i) => ico[6 + 16 * i] || 256);
+  for (const n of [16, 32, 48, 256]) assert.ok(sizes.includes(n), `${n} pixels`);
+  const nsi = fs.readFileSync(path.join(root, 'build', 'installer.nsi'), 'utf8');
+  assert.match(nsi, /MUI_ICON\s+"\$\{ROOT\}\\build\\icon\.ico"/);
+});
+
+test('the licences page names every package that ships with the app', () => {
+  const pkg = require('../package.json');
+  const page = fs.readFileSync(path.join(__dirname, '..', 'public', 'licences.txt'), 'utf8');
+  const lock = require('../package-lock.json');
+  assert.deepStrictEqual([lock.version, lock.packages[''].version], [pkg.version, pkg.version], 'one version number everywhere');
+  // Packages that come without a licence file need theirs on the page.
+  for (const [dir, p] of Object.entries(lock.packages)) {
+    if (!dir || p.dev || p.devOptional) continue;
+    const at = path.join(__dirname, '..', dir);
+    if (!fs.existsSync(at) || fs.readdirSync(at).some((f) => /licen[cs]e|copying/i.test(f))) continue;
+    assert.ok(page.includes(`${dir.replace(/^.*node_modules\//, '')} — `), `${dir} has no licence file and is not on the page`);
+  }
+  for (const name of [...Object.keys(pkg.dependencies), ...Object.keys(pkg.optionalDependencies), 'Electron', 'Leaflet', 'GeoNames', 'Twemoji', 'TinyCLIP', 'ONNX Runtime']) assert.ok(page.includes(name), name);
 });

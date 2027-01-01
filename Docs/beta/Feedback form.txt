@@ -1,0 +1,52 @@
+SMART GALLERY TIMELINE - FEEDBACK
+Version 0.2.0-rc.6
+
+Answer what you like and leave out the rest. Please don't write names,
+addresses or places you want to keep to yourself. Save this file and give it to
+the person who invited you. Nothing is sent by itself.
+
+
+ABOUT YOUR COMPUTER
+Windows 10 or 11:
+Memory, if you know it (8 GB, 16 GB ...):
+About how many photos did you open:
+Where are they (this computer, USB stick, external disk, network):
+
+
+INSTALLING AND STARTING
+Did installing work the first time? What stopped you?
+Did you understand the difference between "Browse a folder" and "Make a
+library with copies"?
+
+
+USING IT                                   1 = very hard, 5 = very easy
+Finding a photo you remember:
+Finding your way around:
+Saying where and when photos were taken:
+Making a story and changing it:
+Which words or buttons did you not understand?
+Where did you stop and wonder what to do?
+
+
+THE APP'S CHOICES                          1 = poor, 5 = very good
+Are trips and events put together sensibly:
+The photos it chose for a story:
+The video when you watched it to the end:
+Best photo among similar ones, right in ___ of ___ groups
+Found by what photos show, right in ___ of ___ searches (if you tried it)
+
+
+TRUST
+Did anything make you worry about your photos? What?
+Did you have to wait without knowing what was happening? When?
+Did the app do anything you didn't expect?
+
+
+PROBLEMS
+For each one: what you did, what you expected, what happened.
+Paste "Help, Copy Diagnostics" here if something broke.
+
+
+LAST QUESTIONS
+Would you go on using it? Why, or why not?
+What is the one thing you would change first?

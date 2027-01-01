@@ -23,13 +23,13 @@ const { openPage } = require('./browser');
 const at = (list, q) => { const s = [...list].sort((a, b) => a - b); return Math.round(s[Math.min(s.length - 1, Math.ceil(q * s.length) - 1)]); };
 
 /** Real JPEG files; the bytes after the end of the picture make each a different photo. */
-function makePhotos(dir, count) {
+function makePhotos(dir, count, salt = 'photo') {
   const demo = path.join(__dirname, '..', 'demo-photos');
   const files = fs.readdirSync(demo, { recursive: true }).filter((f) => /\.jpg$/i.test(f)).map((f) => fs.readFileSync(path.join(demo, f)));
   for (let i = 0; i < count; i++) {
     const folder = path.join(dir, `Folder ${Math.floor(i / 200) + 1}`);
     if (i % 200 === 0) fs.mkdirSync(folder, { recursive: true });
-    fs.writeFileSync(path.join(folder, `IMG_${10000 + i}.jpg`), Buffer.concat([files[i % files.length], Buffer.from(`photo ${i}`.padEnd(32 + (i % 97)))]));
+    fs.writeFileSync(path.join(folder, `IMG_${10000 + i}.jpg`), Buffer.concat([files[i % files.length], Buffer.from(`${salt} ${i}`.padEnd(32 + (i % 97)))]));
   }
 }
 
@@ -38,14 +38,16 @@ async function main() {
   const libs = path.resolve(process.argv[3] || path.join(os.tmpdir(), 'sgt-bench'));
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sgt-bench-scan-'));
   const photos = path.join(tmp, 'Photos');
+  const again = path.join(tmp, 'More photos');
   makePhotos(photos, count);
+  makePhotos(again, count, 'again');
   const child = fork(__filename, ['--serve'], { env: { ...process.env, SGT_CACHE_DIR: path.join(tmp, 'cache') } });
   const ask = () => new Promise((r) => { child.once('message', r); child.send('rss'); });
   const { port } = await new Promise((r) => child.once('message', r));
   const page = await openPage(`http://127.0.0.1:${port}/`, { tmp, shots: tmp });
   try {
     await page.until("document.readyState === 'complete' && !document.querySelector('#launcher').hidden");
-    const scan = await page.js(`(async () => {
+    const measure = (folder) => page.js(`(async () => {
       const t0 = performance.now(); const since = () => Math.round(performance.now() - t0);
       const out = { search: [], frames: [], long: [] };
       // What the page itself was doing in frames over 50 ms; drawing and shader compilation don't show up here.
@@ -54,7 +56,7 @@ async function main() {
         if (!out.firstPhotoMs && document.querySelector('.tile.loaded')) out.firstPhotoMs = since();
         if (running) requestAnimationFrame(watch); };
       requestAnimationFrame(watch);
-      const { project } = await API.linkProject(${JSON.stringify(photos)}, 'Bench');
+      const { project } = await API.linkProject(${JSON.stringify(folder)}, 'Bench');
       document.querySelector('#launcher').hidden = true;
       await App.openProject(project, { fresh: true });
       App.runScan(() => API.rescan());
@@ -63,13 +65,18 @@ async function main() {
         await new Promise((r) => setTimeout(r, 150));
       }
       out.scanMs = since(); running = false; out.total = App.stats.total; return out; })()`);
+    const scan = await measure(photos);
+    // The browser compiles its drawing code once per installation, which holds up a few frames
+    // the first time photos appear. A second scan shows what scanning itself costs.
+    const second = await measure(again);
+    const pauses = (s) => ({ frameP95Ms: at(s.frames, 0.95), worstFrameMs: at(s.frames, 1), framesOver50Ms: s.frames.filter((f) => f > 50).length, worstScriptBlockMs: Math.max(0, ...s.long.map((x) => x.blockingMs)) });
     const { rss } = await ask();
     const result = {
       photos: count, indexed: scan.total, firstPhotoMs: scan.firstPhotoMs, allPhotosMs: scan.scanMs,
       photosPerSecond: Math.round((count / scan.scanMs) * 1000),
       whileScanning: {
         searches: scan.search.length, searchMedianMs: at(scan.search, 0.5), searchP95Ms: at(scan.search, 0.95), searchWorstMs: at(scan.search, 1),
-        frameP95Ms: at(scan.frames, 0.95), worstFrameMs: at(scan.frames, 1),
+        firstEverScan: pauses(scan), nextScan: pauses(second),
         longFrames: scan.long.sort((a, b) => b.blockingMs - a.blockingMs).slice(0, 8),
       },
       serverMB: Math.round(rss / 1048576),

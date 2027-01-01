@@ -8,6 +8,7 @@ const ZOOMS = [[0, 'Days'], [8, 'Events'], [16, 'Months'], [20, 'Years']];
 function eventFacts(g) {
   const bits = [g.photoCount < g.totalCount ? `${num(g.photoCount)} of ${photosText(g.totalCount)} match` : photosText(g.photoCount)];
   if (g.km >= 1) bits.push(`${num(Math.round(g.km))} km`);
+  if (g.undated) bits.push('dated by their files');
   return bits.join(', ');
 }
 const flags = (list) => (list || []).slice(0, 4).map(COUNTRY_FLAG).join('');
@@ -178,7 +179,7 @@ const Timeline = (function () {
   const groupAt = (index) => { let n = 0; return data.groups.findIndex((g) => { n += g.photoCount; return index < n; }); };
 
   function nothing() {
-    if (Search.q) return emptyState({ ic: 'search', title: 'No photos match this search', text: 'Remove a word from the search box, or start again.', actions: [button('Show all photos', { cls: 'btn btn-primary', run: () => attempt(Search.apply)('') })] });
+    if (Search.q) return emptyState({ ic: 'search', title: 'No photos match this search', text: 'Remove a word from the search box, or start again.', actions: [Search.visual && Search.visual.state === 'ok' && button(`Look for photos that show “${Search.visual.words}”`, { ic: 'image', cls: 'btn btn-primary', run: () => Search.look(Search.q) }), button('Show all photos', { run: () => attempt(Search.apply)('') })].filter(Boolean) });
     if (App.busy()) return emptyState({ ic: 'image', title: 'Your photos are on their way', text: 'The first ones appear here in a moment.' });
     if (App.project.linked) return emptyState({ ic: 'folder', title: 'No photos in this folder yet', text: `Put photos into ${App.project.baseDir}, then look for changes.`, actions: [button('Look for changes', { cls: 'btn btn-primary', run: () => App.runScan(() => API.rescan()) })] });
     return emptyState({ ic: 'image', title: 'This library is empty', text: 'Add a folder of photos. They are copied here and your originals stay where they are.', actions: [button('Add photos', { ic: 'plus', cls: 'btn btn-primary', run: () => Projects.importDialog() })] });
@@ -388,6 +389,7 @@ const EventPage = (function () {
       button('Create story', { ic: 'story', cls: 'btn btn-primary', title: `Create a story from all ${photosText(g.photoCount)}`, run: () => Actions.makeStory(everything()) }),
       button('Play slideshow', { ic: 'play', title: `Play ${scope().what}`, run: () => Actions.play(scope()) }));
     if (g.isGeo) row.append(button(g.km >= 1 ? 'Explore route' : 'Show on map', { ic: g.km >= 1 ? 'route' : 'map', run: () => Actions.showOnMap(scope()) }));
+    else row.append(button('Say where this was', { ic: 'pin', run: () => Actions.tag({ ids: all.ids, title: g.title }) }));
     row.append(button(`Select ${best ? 'these' : 'all'} ${num(shown)}`, { ic: 'check', run: () => Selection.set(grid.data.ids) }), more);
     h.prepend(back, title);
     h.append(row);
@@ -433,7 +435,7 @@ const EventPage = (function () {
     for (const t of r.tracks) L.polyline(t.line, { color: cssColor('--accent-strong'), weight: 3, opacity: 0.85 }).addTo(layer);
     geo.ids.forEach((photo, i) => L.circleMarker([geo.lats[i], geo.lons[i]], { radius: 5, color: '#fff', weight: 1.5, fillColor: cssColor('--accent-strong'), fillOpacity: 1 })
       .on('click', () => Viewer.open(photo, grid.data.ids)).addTo(layer));
-    if (geo.ids.length) map.fitBounds(geo.ids.map((_, i) => [geo.lats[i], geo.lons[i]]), { padding: [36, 36], maxZoom: 13, animate: false });
+    if (geo.ids.length) map.fitBounds(geo.ids.map((_, i) => [geo.lats[i], geo.lons[i]]), { padding: [36, 36], maxZoom: Streets.zoom(13), animate: false });
   }
 
   return {
@@ -443,7 +445,7 @@ const EventPage = (function () {
       EventPage.dirty = false;
       if (newId !== id) grid.setData({ ids: [], shapes: [], sections: [] });
       id = newId;
-      where = { mode: mode === 'spacetime' ? mode : 'time', step: Number(step) || 0 };
+      where = { mode: ['spacetime', 'trip'].includes(mode) ? mode : 'time', step: Number(step) || 0 };
       load();
     },
     hide() { seq++; },

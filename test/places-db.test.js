@@ -12,7 +12,7 @@ process.env.SGT_CACHE_DIR = path.join(TMP, 'cache');
 const { test, beforeEach, after } = require('node:test');
 const assert = require('node:assert');
 const runtimePaths = require('../src/runtime-paths');
-const { getDb, closeDb } = require('../src/db/database');
+const { getDb, closeDb, openCatalog } = require('../src/db/database');
 const rollups = require('../src/services/rollups');
 const clustering = require('../src/services/clustering');
 const { buildJourneys, segmentTrack } = require('../src/services/journeys');
@@ -23,7 +23,7 @@ let n = 0;
 beforeEach(() => {
   closeDb();
   const baseDir = path.join(TMP, `p${++n}`);
-  runtimePaths.setActive({ baseDir, sgDir: path.join(baseDir, '.smartgallery'), name: 'T' });
+  runtimePaths.setActive({ baseDir, sgDir: path.join(baseDir, '.smartgallery'), name: 'T' }); openCatalog(path.join(runtimePaths.paths().cacheDir, 'gallery.db'), { create: true }).close();
   db = getDb();
   db.prepare("INSERT INTO directories (id, path) VALUES (1, 'x')").run();
 });

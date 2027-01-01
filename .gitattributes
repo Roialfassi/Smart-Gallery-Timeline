@@ -1,2 +1,2 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# Auto detect text files. The same line endings everywhere, so that a build can be repeated from a checkout
+* text=auto eol=lf

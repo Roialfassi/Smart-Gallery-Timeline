@@ -368,6 +368,7 @@ async function exportMp4({ signal, onProgress, ...options } = {}) {
 
 /** Make the video of a saved story. Takes the same time and gives the same result as exportMp4. */
 async function exportStory({ signal, onProgress, storyId }) {
+  const startedAt = Date.now();
   const plan = stories.plan(storyId, trackLinks);
   if (!plan.scenes.some((s) => s.type === 'photo')) throw fail('PATH_NOT_FOUND', 'None of the photos in this story can be used.', { skipped: plan.skipped });
   ffmpeg.requireFfmpeg();
@@ -375,17 +376,19 @@ async function exportStory({ signal, onProgress, storyId }) {
   const ends = [];
   let frames = 0;
   for (const s of plan.scenes) { frames += s.frames; if (s.type === 'photo') ends.push(frames); }
-  return produce({
+  const made = await produce({
     signal, onProgress, dir: path.join(runtimePaths.paths().cacheDir, 'exports'), plan, width, height, fps: FPS, musicPath: plan.musicPath, skipped: plan.skipped, photos: ends.length,
     describe: (index) => ({ id: plan.scenes[index].photoId, fileName: path.basename(plan.photos[plan.scenes[index].photo].path) }),
     total: (missing) => plan.scenes.reduce((n, s, i) => n + (missing.includes(i) ? 0 : s.frames), 0),
     at: (frame) => ends.filter((e) => e <= frame).length,
   });
+  stories.exported(storyId, { quality: plan.opts.quality, frames: made.frames, seconds: (Date.now() - startedAt) / 1000 });
+  return made;
 }
 
 /** One scene of a story as a JPEG, drawn by the code that draws the video. */
-async function renderStoryStill({ signal, storyId, sceneId }) {
-  const plan = stories.plan(storyId, trackLinks);
+async function renderStoryStill({ signal, storyId, sceneId, look }) {
+  const plan = stories.plan(storyId, trackLinks, look);
   const index = plan.scenes.findIndex((s) => s.sceneId === sceneId);
   if (index < 0) throw fail('PATH_NOT_FOUND', 'That scene cannot be shown.');
   return still(plan, index, signal);
@@ -414,7 +417,7 @@ async function produce({ signal, onProgress, dir, plan, width, height, fps, musi
     let photos = 0;
     const threads = Math.max(2, Math.floor(os.cpus().length * 0.6));
     let file = newPartial();
-    const encoder = job.ffmpeg(ffmpeg.encodeArgs({ width, height, fps, out: file, threads }), {
+    const encoder = job.ffmpeg(ffmpeg.encodeArgs({ width, height, fps, out: file, threads, crf: plan.crf }), {
       // Counted from what ffmpeg has encoded, not from what was handed to it.
       onProgress: (key, value) => {
         if (key !== 'frame') return;
@@ -441,7 +444,7 @@ async function produce({ signal, onProgress, dir, plan, width, height, fps, musi
     if (music) {
       const out = newPartial();
       const loop = !(music.duration > durationSeconds);
-      const mux = job.ffmpeg(ffmpeg.musicArgs({ video: file, music: musicPath, duration: durationSeconds, loop, out }), {
+      const mux = job.ffmpeg(ffmpeg.musicArgs({ video: file, music: musicPath, duration: durationSeconds, loop, out, ...plan.music }), {
         onProgress: (key, value) => {
           if (key === 'out_time_us') report({ phase: 'music', processed: photos, total: photos, done: videoShare + Math.min(1, value / 1e6 / durationSeconds) * (0.99 - videoShare) });
         },

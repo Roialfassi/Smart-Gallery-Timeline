@@ -132,7 +132,7 @@ const config = {
   // other format are kept in the database index. Keep WRITEBACK ⊆ WRITABLE.
   formats: {
     WRITABLE: ['.jpg', '.jpeg', '.png', '.webp'],
-    READ_ONLY: ['.heic', '.heif', '.cr2', '.cr3', '.nef', '.arw', '.dng', '.raf', '.orf', '.rw2'],
+    READ_ONLY: ['.heic', '.heif', '.tif', '.tiff', '.cr2', '.cr3', '.nef', '.arw', '.dng', '.raf', '.orf', '.rw2'],
     WRITEBACK: ['.jpg', '.jpeg'],
     get ALL_IMAGES() {
       return [...this.WRITABLE, ...this.READ_ONLY];

@@ -17,6 +17,15 @@ const { exportCopies, checkDestination } = require('../services/exportcopies');
 const { buildJourneys } = require('../services/journeys');
 const analysis = require('../services/analysis/engine');
 const curation = require('../services/analysis/curation');
+const evaluation = require('../services/analysis/evaluation');
+const trials = require('../services/analysis/trials');
+const discovery = require('../services/discovery/engine');
+const model = require('../services/discovery/model');
+const backups = require('../db/backups');
+const worldmap = require('../services/worldmap');
+const places = require('../services/places');
+const corrections = require('../services/corrections');
+const mapgroups = require('../services/mapgroups');
 
 /**
  * Routes behind search, the photo grid, selections, albums, events and Home. All of
@@ -115,14 +124,93 @@ function libraryRoutes() {
       }
       preview.push(...rest.slice(0, 6 - preview.length));
     }
+    const { words, filter } = search.describe(q);
+    const visual = words && words.length > 2 ? { words, filter, state: !model.installed() ? 'missing' : discovery.usable() ? 'ok' : 'off' } : null;
     res.json({
-      q,
+      q, visual,
       tokens: search.parse(q).map(({ type, label, not, or, without, code }) => ({ type, label, not, or, without, code })),
       total: found.size,
       preview,
       suggestions: req.query.suggest === '0' ? [] : search.suggest(q),
     });
   });
+
+  const plainWords = (w) => w.trim().toLowerCase().replace(/\s+/g, ' ');
+  /*
+   * Photos that look like the words of a search, apart from those that match it exactly.
+   * `level`: 'strong' | 'possible' | 'none'. With 'none' the nearest few are included, for
+   * someone who wants to see them anyway.
+   */
+  r.get('/search/visual', async (req, res) => {
+    const q = String(req.query.q || '');
+    const { words, filter } = search.describe(q);
+    // The model learned English. In other scripts it finds things just as readily, and all wrong.
+    const foreign = /[^\p{Script=Latin}\P{L}]/u.test(words);
+    const state = !words ? 'exact' : foreign ? 'language' : !model.installed() ? 'missing' : !discovery.usable() ? 'off' : 'ok';
+    if (state !== 'ok') { res.json({ state, words, filter }); return; }
+    const started = performance.now();
+    const among = filter ? (({ where, params }) => matching(where, params))(queries.buildFilters({ q: filter })) : null;
+    if (among && !among.size) { res.json({ state, words, filter, level: 'none', strong: [], possible: [], nearest: [], compared: 0 }); return; }
+    const found = await discovery.find(words, among);
+    const { where, params } = queries.buildFilters({ q });
+    const exact = matching(where, params);
+    const no = new Set(getDb().prepare('SELECT p.id FROM visual_rejections v JOIN photos p ON p.content_hash = v.content_hash WHERE v.words = ?').pluck().all(plainWords(words)));
+    const other = (list) => list.filter((id) => !exact.has(id) && !no.has(id));
+    const [strong, possible, nearest] = [other(found.strong), other(found.possible), other(found.nearest)];
+    const { total, described } = discovery.status();
+    res.json({ state, words, filter, level: strong.length ? 'strong' : possible.length ? 'possible' : 'none', strong, possible, nearest: strong.length || possible.length ? [] : nearest, exact: exact.size, compared: found.compared, rejected: no.size, described, total, ms: Math.round(performance.now() - started) });
+  });
+
+  // "This doesn't show it": holds for these words only. Without `ids`, all marks for the words are taken back.
+  r.post('/search/visual/irrelevant', (req, res) => {
+    const { words } = search.describe(String(req.body.q || ''));
+    if (!words) throw fail('VALIDATION_ERROR', 'Search for something first.');
+    const db = getDb();
+    const key = plainWords(words);
+    let changed;
+    if (req.body.undo) {
+      changed = req.body.ids ? db.prepare('DELETE FROM visual_rejections WHERE words = ? AND content_hash IN (SELECT content_hash FROM photos WHERE id IN (SELECT value FROM json_each(?)))').run(key, JSON.stringify(idList(req.body.ids))).changes
+        : db.prepare('DELETE FROM visual_rejections WHERE words = ?').run(key).changes;
+    } else {
+      changed = db.prepare('INSERT OR IGNORE INTO visual_rejections (words, content_hash, at) SELECT DISTINCT ?, content_hash, ? FROM photos WHERE content_hash IS NOT NULL AND id IN (SELECT value FROM json_each(?))')
+        .run(key, new Date().toISOString(), JSON.stringify(idList(req.body.ids))).changes;
+    }
+    evaluation.irrelevant(changed, !!req.body.undo);
+    res.json({ ok: true, changed });
+  });
+
+  // --- Searching by content: the optional download and what it worked out ---
+  r.get('/discovery', (req, res) => res.json(discovery.status()));
+  r.post('/discovery/download', (req, res) => {
+    if (!req.body || req.body.agreed !== true) throw fail('VALIDATION_ERROR', 'The download needs your agreement.');
+    model.download();
+    const db = getDb();
+    // It was asked for in this library, so this library is where it is put to use.
+    model.finished().then(() => { if (model.installed() && runtimePaths.getActive() && getDb() === db) discovery.start(); }).catch(() => {});
+    res.json(discovery.status());
+  });
+  r.post('/discovery/cancel', async (req, res) => { await model.cancel(); res.json(discovery.status()); });
+  r.post('/discovery/start', (req, res) => res.json(discovery.start()));
+  r.post('/discovery/pause', async (req, res) => res.json(await discovery.pause()));
+  r.post('/discovery/warm', (req, res) => { discovery.warm(); res.json({ ok: true }); });
+  r.delete('/discovery', async (req, res) => {
+    await discovery.clear();
+    if (req.query.model === '1') await model.remove();
+    res.json(discovery.status());
+  });
+
+  // --- Copies of the catalog. Putting one back is in server.js, as the library is closed for it. ---
+  r.get('/backups', (req, res) => res.json({ backups: backups.list(), folder: require('path').join(runtimePaths.getActive().sgDir, 'backups') }));
+  r.post('/backups', async (req, res) => res.json({ ok: true, ...await backups.make('manual') }));
+
+  // --- The user's own judgement of the recommendations; stays in the catalog ---
+  r.get('/evaluation', (req, res) => res.json(evaluation.report()));
+  r.post('/evaluation', (req, res) => { evaluation.setOn(!!(req.body && req.body.on)); res.json(evaluation.report()); });
+  r.delete('/evaluation', (req, res) => { evaluation.clear(); res.json(evaluation.report()); });
+  // The guided evaluation, on photos the user chose for it.
+  r.post('/evaluation/compare', async (req, res) => res.json(await trials.compare(req.body.task, idList(req.body.ids), { best: req.body.best })));
+  r.post('/evaluation/answer', (req, res) => { trials.answer(req.body.token, req.body.choice); res.json({ ok: true }); });
+  r.post('/evaluation/note', (req, res) => { trials.note(req.body || {}); res.json({ ok: true }); });
 
   // --- Selections ---
   r.post('/photos/favorite', (req, res) => {
@@ -196,14 +284,27 @@ function libraryRoutes() {
   r.post('/analysis/mode', async (req, res) => res.json(await analysis.setMode(req.body && req.body.mode)));
   r.delete('/analysis', async (req, res) => res.json(await analysis.clear()));
   r.get('/suggestions', async (req, res) => res.json(await curation.suggestions()));
-  r.post('/suggestions/dismiss', (req, res) => { curation.dismiss(req.body.kind, idList(req.body.ids), !!req.body.restore); res.json({ ok: true }); });
+  r.post('/suggestions/dismiss', (req, res) => { curation.dismiss(req.body.kind, idList(req.body.ids), !!req.body.restore); evaluation.dismissed(1, !!req.body.restore); res.json({ ok: true }); });
   r.post('/suggestions/pick', (req, res) => {
     const ids = idList(req.body.ids);
     if (!ids.includes(req.body.best)) throw fail('VALIDATION_ERROR', 'Choose a photo of the group.');
     curation.pick(req.body.best, ids);
+    evaluation.bestChosen(req.body.suggested, req.body.best, ids);
     res.json({ ok: true });
   });
-  r.post('/photos/choice', (req, res) => { curation.choose(idList(req.body.ids), { choice: req.body.choice, protect: req.body.protect }); res.json({ ok: true }); });
+  r.post('/suggestions/unpick', (req, res) => { curation.unpick(Number(req.body.id)); evaluation.bestUndone(Number(req.body.id)); res.json({ ok: true }); });
+  // These photos don't belong together; with `out`, only that one doesn't.
+  r.post('/suggestions/apart', (req, res) => {
+    const ids = idList(req.body.ids);
+    if (ids.length > 500) throw fail('VALIDATION_ERROR', 'Choose fewer photos.');
+    const out = req.body.out === undefined || req.body.out === null ? null : Number(req.body.out);
+    curation.setApart(ids, { out, undo: !!req.body.undo });
+    if (req.body.undo) evaluation.groupUndone(ids); else evaluation.groupWrong(ids, out === null);
+    res.json({ ok: true });
+  });
+  r.post('/suggestions/mode', (req, res) => { curation.setMatchingMode(req.body && req.body.mode); res.json({ ok: true, mode: curation.matchingMode() }); });
+  r.delete('/suggestions/taste', (req, res) => { curation.forget(); res.json({ ok: true }); });
+  r.post('/photos/choice', (req, res) => { curation.choose(idList(req.body.ids), { choice: req.body.choice, protect: req.body.protect, intended: req.body.intended }); res.json({ ok: true }); });
   r.get('/photos/:id/quality', (req, res) => res.json(curation.about(Number(req.params.id)) || {}));
   r.post('/best', (req, res) => {
     const ids = idList(req.body && req.body.ids);
@@ -247,6 +348,26 @@ function libraryRoutes() {
   });
 
   // --- Map: just enough to place every photo ---
+  // --- Where and when photos were taken, as the user says ---
+  r.get('/places/find', (req, res) => res.json({ places: places.find(req.query.q) }));
+  r.get('/places/near', (req, res) => res.json(places.near(Number(req.query.lat), Number(req.query.lon), Math.min(400, Math.max(5, Number(req.query.reach) || 60)))));
+  r.post('/places/suggest', (req, res) => res.json(places.suggest(idList(req.body && req.body.ids))));
+  // Only ever called because the user said so. Photo files are not written to.
+  const said = (fn) => (req, res) => { const b = req.body || {}; res.json({ ok: true, ...fn(idList(b.ids), b) }); };
+  r.post('/places/set', said((ids, b) => corrections.setPlace(ids, b.place, { replace: b.replace === true })));
+  r.post('/places/remove', said(corrections.removePlace));
+  r.post('/places/recorded', said(corrections.recordedPlace));
+  r.post('/dates/set', said((ids, b) => (b.shift === undefined ? corrections.setDate(ids, b) : corrections.shiftDate(ids, Number(b.shift)))));
+  r.post('/dates/remove', said(corrections.removeDate));
+  r.post('/dates/recorded', said(corrections.recordedDate));
+  r.post('/corrections/undo', (req, res) => res.json({ ok: true, ...corrections.undo(String(req.body && req.body.token)) }));
+  r.post('/map/groups', (req, res) => {
+    const { q, ids, by, apart, need } = req.body || {};
+    res.json(mapgroups.groups(ids ? { ids: idList(ids, { allowEmpty: true }) } : { q }, { by, apart: !!apart, need }));
+  });
+
+  r.get('/outlines', (req, res) => { res.set('Cache-Control', 'private, max-age=86400').type('json').send(worldmap.outlines()); });
+
   r.all('/geo/index', (req, res) => {
     const { q, ids } = req.method === 'POST' ? req.body || {} : req.query;
     const { where, params } = queries.buildFilters(ids ? { ids: idList(ids, { allowEmpty: true }) } : { q });

@@ -324,7 +324,12 @@ const FILE_FIELDS = [
 ];
 const INSERT_PHOTO =
   `INSERT INTO photos (${FILE_FIELDS.join(', ')}, added_at) VALUES (${FILE_FIELDS.map((f) => '@' + f).join(', ')}, @added_at)`;
-const UPDATE_PHOTO = `UPDATE photos SET ${FILE_FIELDS.map((f) => `${f} = @${f}`).join(', ')} WHERE id = @id`;
+// Where the user said where or when a photo was taken (corrections.js), that stays, and what the
+// file says is kept beside it.
+const SAID = { country_code: 'placed', city: 'placed', latitude: 'placed', longitude: 'placed',
+  date_taken: 'dated', tz_offset: 'dated', date_source: 'dated', date_local: 'dated', tz_source: 'dated' };
+const UPDATE_PHOTO = `UPDATE photos SET ${FILE_FIELDS.map((f) => (SAID[f] ? `${f} = CASE WHEN ${SAID[f]} = 1 THEN ${f} ELSE @${f} END` : `${f} = @${f}`)).join(', ')} WHERE id = @id`;
+const UPDATE_RECORDED = `UPDATE photo_recorded SET ${Object.keys(SAID).map((f) => `${f} = @${f}`).join(', ')} WHERE photo_id = @id`;
 
 /**
  * Find a row for this exact content whose own path no longer holds it: the photo
@@ -376,6 +381,7 @@ function applyPhoto(run, { item, rec, grid }) {
     }
     photoId = target.id;
     statement(db, UPDATE_PHOTO).run({ ...rec, id: photoId });
+    statement(db, UPDATE_RECORDED).run({ ...rec, id: photoId });
     if (target.content_hash !== rec.content_hash || (target.orientation || 1) !== rec.orientation) {
       obsolete = thumbnails.forgetThumbnails(db, photoId);
       // Part of every image address, so browsers stop showing the old picture.
@@ -747,7 +753,7 @@ function backfillMissingDates(db = getDb()) {
   // decides, so a scan dated 1 January 1900 stays even where UTC was still in 1899.
   db.prepare(
     `UPDATE photos SET date_taken = NULL, date_local = NULL
-     WHERE date_taken < '1900' AND COALESCE(date_local, date_taken) < '1900'`
+     WHERE date_taken < '1900' AND COALESCE(date_local, date_taken) < '1900' AND dated = 0`
   ).run();
   const local = db.prepare(
     `UPDATE photos SET date_local = ${DATE_LOCAL_SQL} WHERE date_local IS NULL AND date_taken IS NOT NULL`

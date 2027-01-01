@@ -203,6 +203,7 @@ async function main() {
     await page.click('#eventTitle');
     await page.until("!!document.querySelector('dialog[open] input')");
     await page.send('Input.insertText', { text: 'Blossom season' });
+    await page.until("document.querySelector('dialog[open] input').value === 'Blossom season'");
     await press('dialog[open] button', 'Save name');
     await page.until(text('#eventTitle', 'Blossom season'));
     const n = await page.js('App.visibleIds().length');
@@ -230,10 +231,23 @@ async function main() {
   await step('map: every place, and one photo beside it', async () => {
     await page.click('.rail [data-view="map"]');
     await page.until("document.querySelectorAll('.map-pin').length > 2");
+    // Nothing is asked of the map service before the user agreed to it.
+    await check("!document.querySelector('.leaflet-tile') && [...document.querySelectorAll('.map-land')].some((p) => p.getAttribute('d').length > 5000)");
     await page.shot('15-map');
+    await press('#view-map .map-ask', 'Show streets');
+    await press('dialog[open] .btn', 'Countries only');
+    await check("document.querySelector('#view-map .map-ask').hidden && !document.querySelector('.leaflet-tile') && Streets.on() === false");
     await page.js("Search.apply('Tokyo')");
     await page.until("Search.tokens.length === 1 && MapView.ids().length > 0 && MapView.ids().length < 20");
     await page.js("Search.apply('')");
+  });
+  await step('changing the photos while another view is open leaves none of the old ones behind', async () => {
+    await page.click('.rail [data-view="timeline"]');
+    await page.until(gridReady);
+    await page.js("(async () => { App.go('albums'); for (const q of ['Tokyo', 'Italy', '']) { Search.apply(q); await new Promise((r) => setTimeout(r, 150)); Timeline.stale(); } App.go('timeline'); })()");
+    await page.until(gridReady);
+    await new Promise((r) => setTimeout(r, 300));
+    await check("(() => { const ids = [...document.querySelectorAll('#view-timeline .tile')].map((t) => t.dataset.id + '/' + t.index); const at = [...document.querySelectorAll('#view-timeline .tile')].map((t) => t.style.transform); return new Set(ids).size === ids.length && new Set(at).size === at.length; })()");
   });
   await step('covers, dark theme and a small window', async () => {
     await page.click('.rail [data-view="timeline"]');
@@ -286,6 +300,8 @@ async function main() {
     await page.until(`document.querySelector('#fbSelected').textContent.endsWith('moved')`);
     await page.click('#fbConfirm');
     await page.until("document.querySelector('#notice').hidden && App.busy() === false", 20000);
+    await new Promise((r) => setTimeout(r, 500)); // the app looks for changes in a moment; the next step takes the folder away
+    await page.until('App.busy() === false', 20000);
   });
   await step('opening another library starts clean', async () => {
     const other = path.join(tmp, 'Empty');
@@ -304,6 +320,54 @@ async function main() {
     await check("App.busy() === false && document.querySelector('#notice').hidden && !document.body.textContent.includes('is back')");
     await page.until("!!document.querySelector('#view-timeline .empty')");
     await page.shot('21-empty');
+  });
+  await step('a new library shows the photos already in its folder, without being asked to', async () => {
+    const dir = path.join(tmp, 'New Library');
+    fs.cpSync(path.join(demo, fs.readdirSync(demo).find((d) => d.startsWith('London'))), dir, { recursive: true });
+    const count = fs.readdirSync(dir).length;
+    await page.js('Projects.showLauncher(true)');
+    await page.click('#lcNew');
+    await page.until("document.querySelector('#folderModal').open");
+    await page.js(`document.querySelector('#fbPath').value = ${JSON.stringify(dir)}`);
+    await page.click('#fbGo');
+    await page.until("!document.querySelector('#fbConfirm').disabled && document.querySelector('#fbCount').textContent.includes('photos in here')");
+    await page.click('#fbConfirm');
+    await page.until(`App.project.name === 'New Library' && App.busy() === false && ${total} === ${count} && App.visibleIds().length === ${count} && ${gridReady}`, 30000);
+  });
+  await step('a library that was made but never read is read when it is opened', async () => {
+    const dir = path.join(tmp, 'Never Read');
+    fs.cpSync(path.join(demo, fs.readdirSync(demo).find((d) => d.startsWith('London'))), dir, { recursive: true });
+    const count = fs.readdirSync(dir).length;
+    await page.js(`API.newProject(${JSON.stringify(dir)}, 'Never Read')`); // as version 0.1.0 left them
+    await page.js('Projects.showLauncher(true)');
+    await press('.recent-open', 'Never Read');
+    await page.until(`App.project.name === 'Never Read' && App.busy() === false && ${total} === ${count} && ${gridReady}`, 20000);
+  });
+  await step('new photos in the folder show up without being asked for', async () => {
+    fs.copyFileSync(path.join(demo, fs.readdirSync(demo).find((d) => d.startsWith('Tokyo')), fs.readdirSync(path.join(demo, fs.readdirSync(demo).find((d) => d.startsWith('Tokyo'))))[0]), path.join(tmp, 'Never Read', 'new one.jpg'));
+    const before = await page.js(total);
+    await page.js('location.reload()');
+    await new Promise((r) => setTimeout(r, 300));
+    await page.until(`document.readyState === 'complete' && typeof App !== 'undefined' && App.stats && ${total} === ${before + 1}`, 20000);
+    await page.until(text('#toast', '1 photo added'));
+  });
+  await step('the app starts with the library that was open last', async () => {
+    await page.until('App.busy() === false');
+    require('../src/services/project').closeProject(); // as after ending the app
+    await page.js("history.replaceState(null, '', location.pathname); location.reload()");
+    await new Promise((r) => setTimeout(r, 300));
+    await page.until(`document.readyState === 'complete' && typeof App !== 'undefined' && App.project && App.project.name === 'Never Read' && document.querySelector('#launcher').hidden && ${total} > 0`, 20000);
+  });
+  await step('right-click on a photo', async () => {
+    await page.js("App.go('timeline')");
+    await page.until(gridReady);
+    const at = await page.js("(() => { const b = document.querySelector('#view-timeline .tile.loaded').getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; })()");
+    for (const type of ['mousePressed', 'mouseReleased']) await page.send('Input.dispatchMouseEvent', { type, ...at, button: 'right', clickCount: 1 });
+    await page.until(text('.popup .menu-item', 'Add to album'));
+    await page.shot('22-right-click');
+    await press('.popup .menu-item', 'Favorite');
+    await page.until(`!document.querySelector('.popup, .menu-point') && ${text('#toast', 'to favorites')}`);
+    await check('Selection.size === 0');
   });
   if (page.errors.length) { failures.push('page errors'); console.log(`FAIL  page errors\n      ${[...new Set(page.errors)].join('\n      ')}`); }
 

@@ -60,15 +60,41 @@ exact fix for anything broken. Common cases:
 Nothing here is fatal to the catalog itself: **ffmpeg is optional** (only MP4 export needs
 it), and the app detects an `ffmpeg` already on your `PATH` if the bundled one is missing.
 
-> **Network use:** installing pulls packages from npm; after that the app is offline-first.
-> Your photos, catalog, and all processing stay on your machine, and the reverse-geocoder is
-> fully offline. There are two exceptions. **Map views:** base map tiles are fetched from a
-> public tile server (ArcGIS) at runtime, so Map, Slideshow, and the in-photo mini-map render
-> blank tiles when you're offline. Leaflet and the flag font (Windows has no flag emoji;
-> Twemoji, CC-BY-4.0) are vendored under `public/vendor/`, so the
-> app shell and every non-map view work with no network. **Update checks:** the installed
-> app asks GitHub for the latest version at most once a day; you can turn this off in the
-> **Help** menu.
+## Privacy
+
+Your photos, the catalog and all processing stay on your computer. There are no accounts and no
+statistics. The app goes online in three cases only:
+
+| When | Who is contacted | What they learn |
+|---|---|---|
+| You turn on streets on a map | Esri's map server | Which area the map shows, and your internet address. Never your photos. Until you agree, maps show country outlines that come with the app. |
+| You ask for searching by what photos show | huggingface.co and cdn.jsdelivr.net, once | That the 40 MB download was made. Searches happen on your computer. |
+| The installed app looks for a new version, once a day at most | GitHub | That someone asked. Turn it off in the **Help** menu. |
+
+Everything else works without a connection, including place names. Running from source also
+downloads packages from npm while installing.
+
+**How good are the suggestions?** in Settings counts only if you turn it on, keeps the answers in
+the library, and can delete them all.
+
+## When something goes wrong
+
+| What you see | What to do |
+|---|---|
+| *The disk is full, so this was not saved* | Free some space and do it again. What was saved before is safe. |
+| *This library can't be opened*, or *This library's catalog is missing* | The app never replaces a lost catalog with an empty one by itself. It lists the backups it has; choose the newest one that looks right. **Look for a backup in another folder** uses a copy you kept elsewhere, and **Start again from the photos** reads the photos anew, without the old albums, tags and stories. Whatever is left of the old catalog is kept. |
+| *This library is open on another computer* | Close it there. A library on a shared drive can be used from one computer at a time. If that computer was switched off, wait two minutes. |
+| The drive has another letter now | Choose **Browse a folder** and pick the photos where they are; the app offers the library it already has for them. |
+| The drive is not connected | Look around using saved previews, and connect it again when you need the photos themselves. If the folder moved, choose **Find the folder**. |
+| Photos couldn't be found | Nothing is removed until you press **I deleted them**. |
+| Albums or tags were lost by mistake | Settings, **Backups**, and put an earlier one back. |
+| The computer stopped during a job | Open the library again. Importing and reading are safe to repeat, analysis goes on by itself, and a half-made video is thrown away. |
+| Searching finds something wrong | Press **Not this**. These results are guesses from the picture, and small things and celebrations are the weakest. |
+
+The catalog of a library with copies is in its `.smartgallery` folder, the catalog of a folder you
+only browse in the app's own folder; Settings, **This library** says where. Backups are in
+`backups` next to it. They hold albums, tags, favorites and stories, **not photos**: keep a copy of
+your photos somewhere else.
 
 ## Your photos
 
@@ -90,28 +116,51 @@ while tagging.
 - **Search** by place, date, tag, camera, folder, file name, event or album, and combine them:
   `Tokyo April 2024`, `Christmas`, `Paris favorites`, `London or Paris`, `Rome -food`,
   `since 2023 family`. The filter panel adds the same words for you.
-- **Home** brings back photos from this day, recent trips, a year in review and places. Any
-  section, event or date can be hidden.
+- **Home** begins with what you can do, on your own photos, and brings back this day in other
+  years, recent trips or your biggest days, the same month through the years and a year in review.
+  Any section, event or date can be hidden.
+- **While a library is read for the first time** the app shows its photos as they come in. Press
+  the heart on the ones you like, or look around already.
+- **Calendar** shows every day with photos.
 - **Timeline** groups photos into days, events, months or years. Drag the ruler or press the
   date to jump. Events can be renamed, split, merged and given a cover; the changes stay when
   the folder is scanned again.
 - **Select** photos one by one, as a range (Shift), a whole event or a search result, then
   favorite, tag, add to an album, show on the map, play, make a video or export copies. The
   selection and its order are the same everywhere.
-- **Create story** turns a trip, album, search or selection into a short video: the app chooses
+- **Find by what photos show** (optional): search for `birthday cake`, `boats on a lake` or
+  `snowy mountains 2023` without having tagged anything. It needs one download of 40 MB, which
+  the app asks about first; after that it works offline and photos never leave the computer.
+  Results are kept apart from exact matches, say how sure they are, and never become tags. Pause
+  it or delete it, with everything it stored, in Settings.
+- **Stories** (or **Create story** anywhere) turns a trip, album, search or selection into a short video: the app chooses
   varied photos and adds a title, the route, chapters and captions. Change anything, add your
-  own music, and save it as an MP4.
-- **Review photos** (in the library menu) lists similar shots, duplicates and photos that may be
-  blurry, too dark or too bright. It only suggests; nothing is deleted or hidden. The analysis
+  own music, and save it as an MP4. Pick a style, lock the scenes you like and choose the rest
+  again, or make other drafts and compare them; earlier versions are kept.
+- **Clean up** lists similar shots, duplicates and photos that may be
+  blurry, too dark or too bright. Compare shots side by side with one zoom, choose another best,
+  or say that a group is wrong. It only suggests; nothing is deleted or hidden. The analysis
   runs on this computer and can be turned off, and its data deleted, in Settings.
-- **Map** shows the routes of your trips. **Slideshow** and **Create video** work from any trip,
+- **Backups** of albums, tags, favorites and stories are made every week and before updates. Put
+  one back in Settings; if the catalog is ever damaged, the app offers them by itself. Photos
+  aren't part of them.
+- **Photos that don't know where they were taken** work too: events take the name of their folder.
+  Say where and when they were in **Map**, **Tag**, and they join trips, stories and searches by city.
+- **Map** has two sides. **Show** never changes anything: your trips stand in order of time under the
+  map; click one to go there, look inside it, or press **Play** to travel through them all. Group by
+  trips, days, months, years or everything, with or without the photos that have no place.
+  **Tag** asks where and when a group was taken. Take a suggestion, type a city or country, click the
+  map, or drag photos onto it; give a day, month or year, or put a wrong camera clock right. Places and
+  dates the camera recorded can be corrected and brought back. Only you tag: the app suggests, and
+  fills nothing in by itself. All of it is kept in the app, never in the photo files.
+- **Slideshow** and **Create video** work from any trip,
   album, search or selection.
 - **Keyboard:** `/` searches; in a photo, arrows page, `F` favorites and `I` shows details.
 - **Photos without a capture date** (screenshots, messaging-app images, scans) aren't
   dropped: the date is taken from the file name (`IMG_20240512_143015`,
   `Screenshot 2024-05-12 at 14.30.15`, …) or, failing that, the file's modified time, and
   the photo panel marks it as estimated.
-- **HEIC and RAW** photos get thumbnails and a full-size view even though browsers can't
+- **HEIC, TIFF and RAW** photos get thumbnails and a full-size view even though browsers can't
   display them: HEIC is decoded by the optional `heic-decode` package (WASM, no compiler),
   RAW from the full-size JPEG preview the camera embeds in the file.
 
@@ -135,8 +184,8 @@ npm run dist        # -> dist-installer/Smart Gallery Timeline Setup <ver>.exe
 
 `npm run dist` produces a per-user NSIS installer (no admin required) that creates Start-menu
 and desktop shortcuts and registers an uninstaller. Running the installed app launches a
-native window with the project launcher; the catalog engine runs in-process on a random
-loopback port. Each project's database/thumbnails live in its own base folder under
+native window with the library that was open last, or the first screen if there is none; the catalog engine runs in-process on a loopback port, the
+same one each time if it is free. Each project's database/thumbnails live in its own base folder under
 `.smartgallery/`; the list of libraries, and the catalogs of folders you only browse, live
 under `%AppData%\smart-gallery-timeline\cache\`.
 
@@ -243,6 +292,7 @@ src/
     events.js            event names, covers, splits and merges
     albums.js            albums; memories.js: Home; exportcopies.js: Export copies
     analysis/            optional photo analysis: measurements, background process, similar and best photos
+    discovery/           optional search by content: download, background process, relevance limits
     stories.js           story drafts and editing; video/story-renderer.js draws them
     recommend.js         weighted tag recommendation
     exifwriter.js        atomic JPEG header write-back
@@ -251,7 +301,7 @@ src/
     queries.js           keyset pagination, filters, calendar, stats
     library-routes.js    search, albums, events, Home, bulk actions
     server.js            Express routes + SSE buses (scan/import, export) + project guard
-  index.js               entrypoint (starts at the project launcher)
+  index.js               entrypoint
 electron/                desktop shell: main.js (+ native pickers) + preload.js
 public/                  vanilla-JS SPA; app.js ties the views together, grid.js draws the photos
 assets/demo/             the demo photographs and their sources (photos.json)
@@ -271,9 +321,21 @@ scripts/                 seed-demo.js, scan-cli.js, build-countries.js, build-ci
 | `npm run test:fast` | The same without the preparation. |
 | `node scripts/ui-check.js [folder]` | Use the whole app in a real browser and save screenshots. |
 | `node scripts/ui-check-stories.js [folder]` | The same for photo review, best-of selections and stories. |
+| `node scripts/ui-check-noplaces.js [folder]` | The same for photos that don't know where they were taken: the show while reading, Home, the calendar, opening and closing a photo, and saying where an event was. |
+| `node scripts/ui-check-map.js [folder]` | The same for the map: trips through time, photos without a place, tagging in every way, dates, undo; checks that no photo file changed. |
+| `node scripts/ui-check-phase4.js [folder]` | The same for searching by content, comparing, drafts, styles and backups. |
+| `node scripts/recovery-check.js [folder]` | Pull out drives (made with `subst`), change their letters, lose the catalog, and get everything back in a real browser. |
+| `node scripts/release-record.js <folder>` | Compare a finished installer with what was tested and write down what it is; see `Docs/improvement/RELEASING.md`. |
 | `node scripts/installer-check.js [older release]` | Install, upgrade, roll back and uninstall under another name, comparing every photo. Run `node scripts/rebuild-native.js electron` first. |
 | `node scripts/bench-ui.js` | Measure the interface with 1,000 to 100,000 photos. |
-| `node scripts/bench-scan.js` | Measure a first scan and switching libraries. |
+| `node scripts/bench-scan.js` | Measure a first scan, a second one and switching libraries. |
+| `node scripts/bench-search.js` | Measure search suggestions stage by stage, also against another version. |
+| `node scripts/bench-discovery.js <model>` | Measure searching by content with 1,000 to 100,000 photos. |
+| `node scripts/real-check.js <folder>` | Read, open, search and browse a folder of real photos for a while; checks that nothing in it changed. |
+| `node scripts/interrupt-check.js [folder]` | End the app at about 40 moments of every long job and check that nothing is lost. |
+| `node scripts/model-check.js` | Download the search model for real; break it off, damage it, repair it, search. |
+| `node scripts/ui-tour.js <out>` | Pictures of every screen in four sizes, light and dark. |
+| `node scripts/evaluate-search.js`, `evaluate-groups.js` | Measure how often results and groups are right, on labelled photos. |
 
 ## Configuration
 
@@ -294,4 +356,6 @@ Each project stores its SQLite DB + thumbnails under its own `<base>/.smartgalle
 - City names: [GeoNames](https://www.geonames.org/), CC BY 4.0. Countries: Natural Earth, public domain.
 - Demo photographs: CC0 or public domain, from Wikimedia Commons. `assets/demo/photos.json`
   lists the photographer and source of each. Their dates and cameras are made up for the demo.
-- Map: Leaflet, with tiles from Esri. Flags: Twemoji, CC BY 4.0.
+- Map: Leaflet, with streets from Esri when turned on. Flags: Twemoji, CC BY 4.0.
+- All licences: `public/licences.txt`, or Settings, **Licences**. The installer includes FFmpeg (GPL).
+  What is still open about distributing it: `Docs/improvement/LICENSING.md`.

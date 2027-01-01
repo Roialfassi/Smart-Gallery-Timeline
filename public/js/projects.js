@@ -21,29 +21,74 @@ const Projects = (function () {
     }
   }
 
+  /** A folder from Windows' own window, or null. */
+  const nativeFolder = async (pick) => { const baseDir = await pick(); return baseDir ? { baseDir, name: basename(baseDir) } : null; };
+
   const linkFolder = attempt(async () => {
-    const c = await FolderBrowser.choose({ mode: 'link', title: 'Browse a folder', subtitle: 'Choose the folder that holds your photos, on this computer or an external drive. Nothing in it is changed.', confirm: 'Browse this folder' });
-    if (!c) return;
-    const r = await careful((ok) => API.linkProject(c.baseDir, c.name, ok));
+    const n = native();
+    const c = n ? await nativeFolder(n.pickPhotoDir) : await FolderBrowser.choose({ mode: 'link', title: 'Browse a folder', subtitle: 'Choose the folder that holds your photos, on this computer or an external drive. Nothing in it is changed.', confirm: 'Browse this folder' });
+    if (c) await linkAt(c);
+  });
+  async function linkAt(c) {
+    let r;
+    try { r = await careful((ok) => API.linkProject(c.baseDir, c.name, ok)); } catch (e) {
+      if (e.code === 'CATALOG_MISSING') { await Backups.rescue(c.baseDir, e); return; }
+      if (e.code !== 'LIBRARY_MOVED') throw e;
+      const choice = await confirmBox({ title: 'You already have this library', message: e.message, confirm: 'Open that library', other: 'Make a separate one' });
+      if (!choice) return;
+      if (choice === true) {
+        await API.openProject(e.details.baseDir);
+        r = { ...await API.post('/api/projects/reconnect', { baseDir: c.baseDir }), existing: true };
+      } else r = await careful((ok) => API.post('/api/projects/link', { baseDir: c.baseDir, name: c.name, confirmed: ok, separate: true }));
+    }
     if (!r) return;
     await activate(r, { fresh: !r.existing });
     App.runScan(() => API.rescan());
-  });
+  }
 
   const newLibrary = attempt(async () => {
-    const c = await FolderBrowser.choose({ mode: 'new' });
+    const n = native();
+    const c = n ? await nativeFolder(n.newProjectDir) : await FolderBrowser.choose({ mode: 'new' });
     if (!c) return;
-    const r = await careful((ok) => API.newProject(c.baseDir, c.name || basename(c.baseDir), ok));
+    let r;
+    try { r = await careful((ok) => API.newProject(c.baseDir, c.name || basename(c.baseDir), ok)); } catch (e) {
+      if (e.code !== 'CATALOG_MISSING') throw e;
+      await Backups.rescue(c.baseDir, e);
+      return;
+    }
     if (!r) return;
     await activate(r, { fresh: true });
     App.runScan(() => API.rescan()); // photos already in the folder, where they are
   });
 
   const openLibrary = attempt(async () => {
-    const c = await FolderBrowser.choose({ mode: 'open' });
+    const n = native();
+    const c = n ? await nativeFolder(n.pickProjectDir) : await FolderBrowser.choose({ mode: 'open' });
     if (c) await openAt(c.baseDir);
   });
-  const openAt = attempt(async (baseDir) => activate(await API.openProject(baseDir)));
+  const openAt = attempt(async (baseDir) => {
+    let r;
+    try { r = await API.openProject(baseDir); } catch (e) { if (!['CATALOG_UNREADABLE', 'CATALOG_MISSING'].includes(e.code)) throw e; await Backups.rescue(baseDir, e); return; }
+    await activate(r);
+    App.catchUp();
+  });
+
+  /** Go on where the user left off; the first screen is for those who have no library yet. */
+  async function resume() {
+    let last = null;
+    try { [last] = (await API.projectsRecent()).projects; } catch (_) { /* the first screen says so */ }
+    // If opening it ended the app last time, don't try again without being asked.
+    const mark = 'sgt.opening';
+    const failed = localStorage.getItem(mark);
+    localStorage.removeItem(mark);
+    if (last && last.available && failed !== last.baseDir) {
+      localStorage.setItem(mark, last.baseDir);
+      await openAt(last.baseDir);
+      localStorage.removeItem(mark);
+      if (App.project) return;
+    }
+    await showLauncher();
+  }
 
   const demo = attempt(async () => {
     const r = await API.demoProject();
@@ -53,7 +98,8 @@ const Projects = (function () {
 
   /** Point a linked library at the place its photos are now. */
   const reconnect = attempt(async (project) => {
-    const c = await FolderBrowser.choose({ mode: 'pick', title: `Where is ${project.name} now?`, subtitle: `It was in ${project.baseDir}. Choose the folder that holds the same photos.`, confirm: 'Use this folder' });
+    const n = native();
+    const c = n ? await nativeFolder(n.pickPhotoDir) : await FolderBrowser.choose({ mode: 'pick', title: `Where is ${project.name} now?`, subtitle: `It was in ${project.baseDir}. Choose the folder that holds the same photos.`, confirm: 'Use this folder' });
     if (!c) return;
     await activate(await API.post('/api/projects/reconnect', { baseDir: c.baseDir }));
     toast('Found it. Everything is as you left it.');
@@ -104,6 +150,62 @@ const Projects = (function () {
     const d = dialog({ title: 'Add photos', cls: 'small', body });
   }
 
+  /* ------------------------------ Dropped folders ----------------------------- */
+
+  /** What to do with folders and photos dropped on the window. */
+  const dropped = attempt(async (folders, files) => {
+    if (App.busy()) { toast('Wait for the current job to finish first', true); return; }
+    const open = $('#launcher').hidden && App.project;
+    if (!open || open.linked) {
+      if (!folders.length) { toast(open ? 'This library shows a folder as it is. Put photos in that folder and they appear here.' : 'Drop the folder that holds the photos', true); return; }
+      if (folders.length > 1) { toast('Drop one folder at a time', true); return; }
+      const name = basename(folders[0]);
+      if (open && !(await confirmBox({ title: `Look at “${name}”?`, message: `It opens in place of ${open.name}, which stays in your list of libraries. Nothing in the folder is changed.`, confirm: 'Open it' }))) return;
+      await linkAt({ baseDir: folders[0], name });
+      return;
+    }
+    if (folders.length && files.length) { toast('Drop either folders or photos, not both at once', true); return; }
+    App.runScan(() => (folders.length ? API.importFolders(folders) : API.importFiles(files)));
+  });
+
+  function acceptDrops(n) {
+    let own = false; // something dragged inside the page, such as a photo in an album
+    let hint = null;
+    let leaving = 0;
+    const end = () => { clearTimeout(leaving); if (hint) hint.remove(); hint = null; };
+    const wanted = (e) => !own && [...e.dataTransfer.types].includes('Files') && !document.querySelector('dialog[open]');
+    document.addEventListener('dragstart', () => { own = true; }, true);
+    document.addEventListener('dragend', () => { own = false; }, true);
+    document.addEventListener('dragover', (e) => {
+      if (own) return;
+      e.preventDefault();
+      if (!wanted(e)) { e.dataTransfer.dropEffect = 'none'; return; }
+      e.dataTransfer.dropEffect = 'copy';
+      if (!hint) {
+        const adds = $('#launcher').hidden && App.project && !App.project.linked;
+        hint = el('div', 'drop-hint', `<div>${icon(adds ? 'plus' : 'folder')}<strong>${adds ? `Copy into ${esc(App.project.name)}` : 'Look at this folder'}</strong><span>${adds ? 'The originals stay where they are.' : 'Nothing in it is changed.'}</span></div>`);
+        document.body.append(hint);
+      }
+      clearTimeout(leaving);
+      leaving = setTimeout(end, 250); // dragover repeats while the pointer is over the window
+    });
+    document.addEventListener('drop', (e) => {
+      if (own) return;
+      e.preventDefault();
+      const ok = wanted(e);
+      end();
+      if (!ok) return;
+      const folders = [];
+      const files = [];
+      for (const it of [...e.dataTransfer.items].filter((x) => x.kind === 'file')) {
+        const entry = it.webkitGetAsEntry();
+        const at = n.getPathForFile(it.getAsFile());
+        if (at) (entry && entry.isDirectory ? folders : files).push(at);
+      }
+      if (folders.length || files.length) dropped(folders, files);
+    });
+  }
+
   /** Commands from the desktop app's menu bar. */
   function menuCommand(name) {
     if (document.querySelector('dialog[open]')) return;
@@ -134,6 +236,7 @@ const Projects = (function () {
     const n = native();
     if (n && n.onMenu) n.onMenu(menuCommand);
     if (n && n.onUpdate) n.onUpdate(updateState);
+    if (n && n.getPathForFile) { acceptDrops(n); $('#lcDrop').hidden = false; }
   }
-  return { init, showLauncher, importDialog, reconnect };
+  return { init, showLauncher, resume, importDialog, reconnect, openAt, dropped };
 })();

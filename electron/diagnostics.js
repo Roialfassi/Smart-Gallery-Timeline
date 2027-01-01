@@ -28,7 +28,7 @@ function diagnostics({ appVersion, packaged, projectOpen, logFile }, probes = PR
     `Smart Gallery Timeline ${appVersion}${packaged ? '' : ' (from source)'}`,
     `Electron ${process.versions.electron || 'none'}, Node ${process.versions.node}, module version ${process.versions.modules}`,
     `${os.type()} ${os.release()} ${process.arch}, ${Math.round(os.totalmem() / 2 ** 30)} GB memory`,
-    `Project open: ${projectOpen ? 'yes' : 'no'}`,
+    `Library open: ${projectOpen ? 'yes' : 'no'}`,
     `Log file: ${logFile}`,
   ];
   for (const [name, probe] of Object.entries(probes)) {

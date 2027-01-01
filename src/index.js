@@ -5,9 +5,8 @@ const { createApp, shutdown } = require('./api/server');
 const { isLoopbackBind } = require('./api/security');
 const geocode = require('./services/geocode');
 
-// The server always starts with no project open, so the web UI lands on the
-// project launcher ("choose a project"). Recent projects are still listed
-// there for one-click reopening — we just don't auto-open the last one.
+// The server starts with no project open. The page opens the last one itself (Projects.resume),
+// or shows the first screen when there is none or its folder can't be reached.
 
 /** Is the thing already listening on our port another copy of this app? */
 async function alreadyRunning(url) {

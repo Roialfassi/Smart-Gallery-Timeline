@@ -5,6 +5,7 @@ const os = require('os');
 const path = require('path');
 const config = require('../config');
 const { samePath, isInside } = require('../db/paths');
+const { established } = require('../db/backups');
 
 /**
  * Host-filesystem browser backing the in-app folder picker (New / Open project).
@@ -32,10 +33,8 @@ function cleanName(name) {
 
 function isProjectDir(dir) {
   try {
-    return (
-      fs.existsSync(path.join(dir, SG_DIR, 'project.json')) ||
-      fs.existsSync(path.join(dir, SG_DIR, 'gallery.db'))
-    );
+    const own = path.join(dir, SG_DIR);
+    return fs.existsSync(own) && established(own); // also one whose catalog is lost: opening it says so
   } catch (_) {
     return false;
   }
@@ -112,11 +111,11 @@ function locationWarnings(dir, childProjects = []) {
   }
   for (let up = path.dirname(abs), last = abs; up !== last; last = up, up = path.dirname(up)) {
     if (!isProjectDir(up)) continue;
-    warn('INSIDE_PROJECT', `This folder is inside the project "${path.basename(up) || up}". Its photos would disappear from that project.`, { path: up });
+    warn('INSIDE_PROJECT', `This folder is inside the library "${path.basename(up) || up}". Its photos would disappear from that library.`, { path: up });
     break;
   }
   if (childProjects.length) {
-    warn('CONTAINS_PROJECT', 'This folder contains other projects. Their photos will not be included.', { path: childProjects[0] });
+    warn('CONTAINS_PROJECT', 'This folder contains other libraries. Their photos will not be included.', { path: childProjects[0] });
   }
   return warnings;
 }

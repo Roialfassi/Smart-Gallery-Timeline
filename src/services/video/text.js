@@ -14,12 +14,12 @@ function esc(s) {
 
 const widths = new Map();
 /** Width of `text` as a multiple of its font size. */
-async function measure(text, bold) {
-  const key = (bold ? 'b' : 'n') + text;
+async function measure(text, bold, font = FONT) {
+  const key = `${bold ? 'b' : 'n'}${font}|${text}`;
   if (widths.has(key)) return widths.get(key);
   let w;
   try {
-    const { info } = await sharp({ text: { text: esc(text), font: `${FONT} ${bold ? 'bold ' : ''}100`, dpi: 72, wrap: 'none' } })
+    const { info } = await sharp({ text: { text: esc(text), font: `${font} ${bold ? 'bold ' : ''}100`, dpi: 72, wrap: 'none' } })
       .raw().toBuffer({ resolveWithObject: true });
     w = info.width / 100 + 0.04;
   } catch (_) {
@@ -35,7 +35,8 @@ async function measure(text, bold) {
  * `maxLines`; past that it ends with an ellipsis.
  * @returns {Promise<{size:number, lines:string[]}>}
  */
-async function fitText(text, { maxWidth, size, minSize = size * 0.6, maxLines = 1, bold = false }, measurer = measure) {
+async function fitText(text, { maxWidth, size, minSize = size * 0.6, maxLines = 1, bold = false, font = FONT, spacing = 0 }, using = measure) {
+  const measurer = async (t, b) => await using(t, b, font) + spacing * Array.from(t).length;
   const clean = cleanText(text);
   if (!clean) return { size, lines: [] };
   const words = clean.split(' ');
@@ -82,14 +83,14 @@ function isRtl(s) {
 }
 
 /** SVG for fitted lines; `y` is the top of the block. Returns {svg, height}. */
-function textBlock(fit, { x, y, color, bold = false, anchor = 'start', lineHeight = 1.25 }) {
+function textBlock(fit, { x, y, color, bold = false, anchor = 'start', lineHeight = 1.25, font = FONT, spacing = 0 }) {
   const step = fit.size * lineHeight;
   const svg = fit.lines.map((l, i) => {
     const rtl = isRtl(l);
     // In right-to-left text "start" is the right edge, so swap to stay left-aligned.
     const a = anchor === 'start' && rtl ? 'end' : anchor;
     return `<text x="${x.toFixed(1)}" y="${(y + step * i + fit.size).toFixed(1)}" direction="${rtl ? 'rtl' : 'ltr'}" ` +
-      `text-anchor="${a}" font-family="${FONT}" font-size="${fit.size.toFixed(2)}"${bold ? ' font-weight="bold"' : ''} fill="${color}">${esc(l)}</text>`;
+      `text-anchor="${a}" font-family="${font}"${spacing ? ` letter-spacing="${(fit.size * spacing).toFixed(2)}"` : ''} font-size="${fit.size.toFixed(2)}"${bold ? ' font-weight="bold"' : ''} fill="${color}">${esc(l)}</text>`;
   }).join('');
   return { svg, height: step * fit.lines.length };
 }
