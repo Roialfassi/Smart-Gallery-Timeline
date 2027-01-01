@@ -7,6 +7,9 @@
  *      removes exactly these, see build/payload-manifest.js)
  *   3) makensis build/installer.nsi  ->  dist-installer/Smart Gallery Timeline Setup <ver>.exe
  *
+ * A release candidate, beside the release (--version is only for trials; a release takes it from package.json):
+ *   node scripts/build-installer.js --version 0.2.0-rc.1 --out dist-installer/rc
+ *
  * Why not plain `electron-builder --win nsis`?
  *   - electron-builder's winCodeSign tooling archive contains macOS .dylib SYMLINKS
  *     that cannot be extracted on Windows without symlink privilege (Developer Mode
@@ -26,8 +29,11 @@ const { writeManifest, listPayload, readFileList } = require('../build/payload-m
 
 const ROOT = path.resolve(__dirname, '..');
 const APP_NAME = 'Smart Gallery Timeline'; // APPNAME in build/installer.nsi
-const OUT = path.join(ROOT, 'dist-installer');
-const VERSION = require(path.join(ROOT, 'package.json')).version;
+const given = (name) => { const i = process.argv.indexOf(name); return require.main === module && i > 0 ? process.argv[i + 1] : ''; };
+const OUT = path.resolve(ROOT, given('--out') || 'dist-installer');
+const VERSION = given('--version') || require(path.join(ROOT, 'package.json')).version;
+if (!/^[\w.-]+$/.test(VERSION)) throw new Error(`Not a version: ${VERSION}`);
+const PACK = [path.join(ROOT, 'node_modules', 'electron-builder', 'cli.js'), '--dir', `-c.directories.output=${OUT}`, `-c.extraMetadata.version=${VERSION}`];
 const LOCALAPPDATA = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
 const CACHE = path.join(LOCALAPPDATA, 'electron-builder', 'Cache');
 
@@ -82,12 +88,12 @@ function packAppDir() {
   // then would end up in the installer.
   fs.rmSync(path.join(OUT, 'win-unpacked'), { recursive: true, force: true });
   // First attempt; if winCodeSign extraction blocks it, fix the cache and retry.
-  let r = spawnSync('npx', ['electron-builder', '--dir'], { stdio: 'inherit', shell: true, cwd: ROOT });
-  const exe = path.join(ROOT, 'dist-installer', 'win-unpacked', 'Smart Gallery Timeline.exe');
+  let r = spawnSync(process.execPath, PACK, { stdio: 'inherit', cwd: ROOT });
+  const exe = path.join(OUT, 'win-unpacked', 'Smart Gallery Timeline.exe');
   if (fs.existsSync(exe)) { fixWinCodeSignCache(); return true; }
   log('first pack attempt did not produce the app; applying winCodeSign cache fix and retrying...');
   fixWinCodeSignCache();
-  r = spawnSync('npx', ['electron-builder', '--dir'], { stdio: 'inherit', shell: true, cwd: ROOT });
+  r = spawnSync(process.execPath, PACK, { stdio: 'inherit', cwd: ROOT });
   return fs.existsSync(exe);
 }
 
@@ -118,11 +124,11 @@ function main() {
   log('building installer v' + VERSION + ' with ' + makensis + ' ...');
   const r = spawnSync(makensis, [
     `-DROOT=${ROOT}`, `-DVERSION=${VERSION}`, `-DSOURCE=${unpacked}`,
-    `-DMANIFEST=${manifest}`, `-DLEGACY_MANIFEST=${legacyManifest}`, `-DSIZE_KB=${sizeKb}`,
+    `-DOUTFILE=${path.join(OUT, `${APP_NAME} Setup ${VERSION}.exe`)}`, `-DMANIFEST=${manifest}`, `-DLEGACY_MANIFEST=${legacyManifest}`, `-DSIZE_KB=${sizeKb}`,
     path.join(ROOT, 'build', 'installer.nsi'),
   ], { stdio: 'inherit' });
   if (r.status !== 0) { log('ERROR: makensis failed.'); process.exit(1); }
-  log('Done. Installer is in dist-installer/.');
+  log(`Done. Installer is in ${OUT}.`);
 }
 
 if (require.main === module) main();

@@ -253,12 +253,13 @@ function countriesLabel(counts) {
  * A human place label for a set of photos, and how much of the set its folder name
  * covers (`share`, 0..1). A folder covering less than 60% never names the set; the
  * label is then its countries with share 0, or "Area" when none are known.
+ * `except` is a folder whose name says nothing about these photos in particular.
  */
-function place(photos) {
+function place(photos, { except = null } = {}) {
   // Each distinct folder is read once, against its own photos' country.
   const folders = new Map();
   for (const p of photos) {
-    const key = p.folder_name || '';
+    const key = p.folder_name && p.folder_name !== except ? p.folder_name : '';
     if (!folders.has(key)) folders.set(key, []);
     folders.get(key).push(p);
   }
@@ -351,4 +352,15 @@ function dateRangeLabel(start, end, { latitude = null } = {}) {
   return `${MON[a.m]} ${a.y} – ${MON[b.m]} ${b.y}`;
 }
 
-module.exports = { placeName, place, folderPhrase, dateRangeLabel, countries };
+const LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+/** The months of a span in words: "March 2016", "March – April 2016", "December 2016 – January 2017". */
+function monthsLabel(start, end) {
+  let a = calendarDay(start);
+  if (!a) return '';
+  let b = calendarDay(end) || a;
+  if (b.t < a.t) [a, b] = [b, a];
+  if (a.y !== b.y) return `${LONG[a.m]} ${a.y} – ${LONG[b.m]} ${b.y}`;
+  return a.m === b.m ? `${LONG[a.m]} ${a.y}` : `${LONG[a.m]} – ${LONG[b.m]} ${a.y}`;
+}
+
+module.exports = { placeName, place, folderPhrase, dateRangeLabel, monthsLabel, countries };

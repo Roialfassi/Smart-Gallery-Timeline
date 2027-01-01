@@ -53,18 +53,19 @@ const fileUrl = (p) => 'file:' + path.resolve(p);
 
 const COMMON = ['-hide_banner', '-nostdin', '-y'];
 
-function encodeArgs({ width, height, fps, out, threads }) {
+function encodeArgs({ width, height, fps, out, threads, crf = 20 }) {
   return [...COMMON, '-loglevel', 'error', '-progress', 'pipe:1', '-stats_period', '0.25',
     '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-color_range', 'tv', '-s', `${width}x${height}`, '-r', String(fps), '-i', 'pipe:0',
-    '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-profile:v', 'high', '-pix_fmt', 'yuv420p',
+    '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', String(crf), '-profile:v', 'high', '-pix_fmt', 'yuv420p',
     '-g', String(fps * 2), ...(threads ? ['-threads', String(threads)] : []),
     '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
     '-movflags', '+faststart', '-f', 'mp4', fileUrl(out)];
 }
 
-/** Add music to a finished video without re-encoding the picture. */
-function musicArgs({ video, music, duration, loop, out }) {
-  const fade = Math.min(2, duration / 4);
+/** Add music to a finished video without re-encoding the picture. Volume in percent, fades in seconds. */
+function musicArgs({ video, music, duration, loop, out, volume = 100, fadeIn = 0, fadeOut = 2 }) {
+  const rise = Math.min(fadeIn, duration / 3);
+  const fade = Math.min(fadeOut, duration / 4);
   const d = duration.toFixed(3);
   return [...COMMON, '-loglevel', 'error', '-progress', 'pipe:1', '-stats_period', '0.25',
     '-protocol_whitelist', 'file', '-i', fileUrl(video),
@@ -72,7 +73,8 @@ function musicArgs({ video, music, duration, loop, out }) {
     '-protocol_whitelist', 'file', '-format_whitelist', AUDIO_FORMATS, '-i', fileUrl(music),
     '-map', '0:v:0', '-map', '1:a:0', '-map_metadata', '-1', '-c:v', 'copy',
     // apad guarantees sound data up to the end even if the file is damaged.
-    '-af', `apad,atrim=0:${d},afade=t=out:st=${(duration - fade).toFixed(3)}:d=${fade.toFixed(3)}`,
+    '-af', [`apad,atrim=0:${d}`, volume !== 100 && `volume=${(volume / 100).toFixed(2)}`, volume > 100 && 'alimiter=limit=0.97:level=false', // louder without crackling
+      rise > 0 && `afade=t=in:st=0:d=${rise.toFixed(3)}`, fade > 0 && `afade=t=out:st=${(duration - fade).toFixed(3)}:d=${fade.toFixed(3)}`].filter(Boolean).join(','),
     '-c:a', 'aac', '-b:a', AUDIO_CODEC_RATE, '-ac', '2', '-ar', '48000',
     '-t', d, '-movflags', '+faststart', '-f', 'mp4', fileUrl(out)];
 }

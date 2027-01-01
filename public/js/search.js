@@ -14,6 +14,7 @@ const Search = (function () {
   let q = ''; // the search in effect
   let tokens = [];
   let total = 0;
+  let visual = null; // { words, state } when part of the search describes a picture
   let seq = 0;
   let timer = 0;
   let chosen = -1;
@@ -34,11 +35,13 @@ const Search = (function () {
     App.queryChanged(q, quiet);
     const r = await read;
     if (mine !== seq) return;
-    ({ tokens, total } = r);
+    ({ tokens, total, visual = null } = r);
     if (q && !quiet) remember(q);
     draw();
   }
 
+  /** What can be typed; places only when there are any. */
+  function hint() { input.placeholder = tokens.length ? 'Add to this search' : App.stats && App.stats.total && !App.stats.geotagged ? 'Search years, holidays, folders, tags…' : 'Search places, dates, tags, cameras…'; }
   function draw() {
     for (const c of box.querySelectorAll('.token')) c.remove();
     for (const t of tokens) {
@@ -48,11 +51,14 @@ const Search = (function () {
       chip.insertAdjacentHTML('beforeend', icon('close'));
       input.before(chip);
     }
-    input.placeholder = tokens.length ? 'Add to this search' : 'Search places, dates, tags, cameras…';
+    hint();
     $('#searchClear').hidden = !q;
     const count = $('#searchCount');
     count.hidden = !q;
     count.textContent = `${num(total)} match${total === 1 ? 'es' : ''}`;
+    const look = $('#searchLook');
+    look.hidden = !q || !visual || visual.state !== 'ok';
+    if (!look.hidden) look.title = `Photos that show “${visual.words}”`;
     Filters.reflect();
   }
 
@@ -82,13 +88,14 @@ const Search = (function () {
     const ideas = [];
     const [c] = s.countries || [];
     const [y] = s.years || [];
-    if (c && y) ideas.push([`${COUNTRY_NAME(c.code)}`, 'globe', photosText(c.n)], [y.year, 'calendar', photosText(y.n)]);
+    if (c) ideas.push([COUNTRY_NAME(c.code), 'globe', photosText(c.n)]);
+    if (y) ideas.push([y.year, 'calendar', photosText(y.n)]);
     if (s.favorites) ideas.push(['Favorites', 'heart', photosText(s.favorites)]);
     if ((s.cities || [])[0]) ideas.push([s.cities[0].name, 'pin', photosText(s.cities[0].n)]);
     if ((s.tags || [])[0]) ideas.push([s.tags[0].name, 'tag', photosText(s.tags[0].n)]);
     if (ideas.length) {
       panel.append(el('div', 'search-head', '<span>Try</span>'), ...ideas.map(([t, ic, n]) => option(t, ic, n, () => attempt(apply)(t))));
-      panel.append(el('p', 'search-note', 'Put words together, like “Italy 2022” or “Paris favorites”. Searching happens on this computer.'));
+      panel.append(el('p', 'search-note', App.stats && !App.stats.geotagged ? 'Put words together, like “summer 2019” or “Christmas favorites”. Searching happens on this computer.' : 'Put words together, like “Italy 2022” or “Paris favorites”. Searching happens on this computer.'));
     }
     if (panel.childElementCount) open(); else close();
   }
@@ -118,12 +125,17 @@ const Search = (function () {
       hit.append(strip);
       panel.append(hit);
     } else {
-      panel.append(el('p', 'search-note', `Nothing matches “${esc(text)}”.${r.tokens.length > 1 ? ' Try fewer words.' : ' Try a place, a year or a tag.'}`));
+      panel.append(el('p', 'search-note', r.visual && r.visual.state === 'ok' ? `No place, date, tag or name matches “${esc(text)}”.` : `Nothing matches “${esc(text)}”.${r.tokens.length > 1 ? ' Try fewer words.' : ' Try a place, a year or a tag.'}`));
     }
+    if (r.visual && r.visual.state === 'ok') panel.append(option(`Photos that show “${r.visual.words}”`, 'image', r.visual.filter ? `among ${r.visual.filter}` : '', () => look(text)));
+    else if (r.visual && !r.total) panel.append(option('Find photos by what they show…', 'image', '', () => { close(); input.blur(); Discovery.setUp(); }));
     panel.append(...r.suggestions.map((s) => option(s.label, TYPE_ICON[s.type] || 'search',
       [TYPE_NAME[s.type], s.count != null ? photosText(s.count) : ''].filter(Boolean).join(', '), () => attempt(apply)(s.query))));
     open();
   }
+
+  /** Search the pictures themselves. */
+  function look(text) { remember(text); input.value = ''; input.blur(); close(); Found.open(text); }
 
   function choose(step) {
     const all = [...panel.querySelectorAll('.search-option')];
@@ -135,12 +147,19 @@ const Search = (function () {
     input.setAttribute('aria-activedescendant', all[chosen].id);
   }
 
+  /** Exact matches first; without any, the pictures are what is left to look at. */
+  const enter = attempt(async (text) => {
+    const r = await API.search(text, false);
+    if (!r.total && r.visual && r.visual.state === 'ok') look(text); else await apply(text);
+  });
+
   function init() {
     input = $('#searchInput');
     box = $('#searchBox');
     panel = $('#searchPanel');
     input.addEventListener('input', typed);
-    input.addEventListener('focus', () => { if (input.value.trim()) typed(); else if (!q) drawStart(); });
+    $('#searchLook').addEventListener('click', () => look(q));
+    input.addEventListener('focus', () => { API.post('/api/discovery/warm').catch(() => {}); if (input.value.trim()) typed(); else if (!q) drawStart(); });
     input.addEventListener('blur', close);
     box.addEventListener('click', (e) => { if (e.target === box) input.focus(); });
     $('#searchClear').addEventListener('click', () => { attempt(apply)(''); input.focus(); });
@@ -149,7 +168,7 @@ const Search = (function () {
       else if (e.key === 'ArrowUp') { e.preventDefault(); choose(-1); }
       else if (e.key === 'Enter') {
         const pick = panel.querySelectorAll('.search-option')[chosen];
-        if (pick && !panel.hidden) pick.run(); else if (input.value.trim()) attempt(apply)(full());
+        if (pick && !panel.hidden) pick.run(); else if (input.value.trim()) enter(full());
       } else if (e.key === 'Backspace' && !input.value && tokens.length) attempt(apply)(tokens[tokens.length - 1].without);
       else if (e.key === 'Escape') { e.stopPropagation(); if (panel.hidden) input.blur(); else close(); }
     });
@@ -162,7 +181,7 @@ const Search = (function () {
   /** Start clean in another project. */
   function reset(text = '') { seq++; q = ''; tokens = []; input.value = ''; draw(); return text ? apply(text, { quiet: true }) : null; }
 
-  return { init, apply, reset, get q() { return q; }, get tokens() { return tokens; }, get total() { return total; }, add: (term) => apply([q, term].filter(Boolean).join(' ')) };
+  return { init, apply, reset, hint, get q() { return q; }, get tokens() { return tokens; }, get total() { return total; }, get visual() { return visual; }, look, add: (term) => apply([q, term].filter(Boolean).join(' ')) };
 })();
 
 /* ------------------------------- Filter drawer ------------------------------ */
@@ -209,6 +228,7 @@ const Filters = (function () {
       group('Cities', 'Cities', (s.cities || []).map((c) => ({ label: c.name, count: c.n, term: quoted('city', c.name), token: find('city', (t) => low(t.label) === low(c.name)) }))),
       group('Tags', 'Tags', (s.tags || []).map((t) => ({ label: t.name, count: t.n, term: quoted('tag', t.name), token: find('tag', (x) => low(x.label) === low(t.name)) }))),
       group('Cameras', 'Cameras', s.cameras.map((c) => ({ label: c.model, count: c.n, term: quoted('camera', c.model), token: find('camera', (t) => low(t.label) === low(c.model)) }))),
+      s.geotagged ? null : group('Folders', 'Folders', (s.folders || []).map((f) => ({ label: f.name, count: f.n, term: quoted('folder', f.name), token: find('folder', (t) => low(t.label) === low(f.name)) }))),
     ];
     body.append(...groups.filter(Boolean));
     host.classList.toggle('filtered', !!Search.q);

@@ -13,7 +13,7 @@ const { test, before, after, afterEach } = require('node:test');
 const assert = require('node:assert');
 const sharp = require('sharp');
 const runtimePaths = require('../src/runtime-paths');
-const { getDb, closeDb } = require('../src/db/database');
+const { getDb, closeDb, openCatalog } = require('../src/db/database');
 const ffmpeg = require('../src/services/video/ffmpeg');
 const video = require('../src/services/exportvideo');
 
@@ -88,7 +88,7 @@ const leftovers = () => fs.readdirSync(EXPORTS).filter((f) => /partial/.test(f))
 
 before(() => {
   fs.mkdirSync(path.join(PROJ, '.smartgallery'), { recursive: true });
-  runtimePaths.setActive({ id: 't', baseDir: PROJ, sgDir: path.join(PROJ, '.smartgallery'), name: 'T' });
+  runtimePaths.setActive({ id: 't', baseDir: PROJ, sgDir: path.join(PROJ, '.smartgallery'), name: 'T' }); openCatalog(path.join(runtimePaths.paths().cacheDir, 'gallery.db'), { create: true }).close();
   getDb().prepare("INSERT INTO directories (id,path,status) VALUES (1,?,'idle')").run(PROJ);
 });
 after(async () => {

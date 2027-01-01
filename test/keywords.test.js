@@ -10,10 +10,10 @@ process.env.SGT_CACHE_DIR = path.join(TMP, 'cache');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert');
 const runtimePaths = require('../src/runtime-paths');
-const { getDb, closeDb } = require('../src/db/database');
+const { getDb, closeDb, openCatalog } = require('../src/db/database');
 const { extractKeywords, regenerateFolderTags, normalizeTagName, parseTagInput } = require('../src/services/keywords');
 
-before(() => { runtimePaths.setActive({ baseDir: TMP, sgDir: path.join(TMP, '.smartgallery'), name: 'K' }); });
+before(() => { runtimePaths.setActive({ baseDir: TMP, sgDir: path.join(TMP, '.smartgallery'), name: 'K' }); openCatalog(path.join(runtimePaths.paths().cacheDir, 'gallery.db'), { create: true }).close(); });
 after(() => { closeDb(); fs.rmSync(TMP, { recursive: true, force: true }); });
 
 test('folder keywords in any script, without generic words', () => {

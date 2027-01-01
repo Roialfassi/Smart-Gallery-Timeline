@@ -115,6 +115,19 @@ function mix(out, a, b, t) {
   for (let i = 0; i < O.length; i++) O[i] = (A[i] * j + B[i] * k + 128) >> 8;
 }
 
+/** `b` pushes `a` out to the left; `t` 0..1. */
+function slide(out, a, b, t) {
+  const by = Math.round((t * out.w) / 2) * 2; // whole colour pixels
+  for (let p = 0; p < 3; p++) {
+    const O = out.planes[p], A = a.planes[p].d, B = b.planes[p].d;
+    const off = p ? by / 2 : by;
+    for (let y = 0, o = 0; y < O.h; y++, o += O.w) {
+      O.d.set(A.subarray(o + off, o + O.w), o);
+      O.d.set(B.subarray(o, o + off), o + O.w - off);
+    }
+  }
+}
+
 /** Bilinear sample of the window {x, y, s} of `tex` into the pane of `dst`. */
 function sample(dst, pane, tex, win) {
   const still = win.s === 1 && win.x === 0 && win.y === 0;
@@ -167,4 +180,4 @@ function line(frame, x0, y0, x1, y1, radius, color, opacity = 1) {
   }
 }
 
-module.exports = { makeFrame, yuvColor, fill, fromRgb, toRgb, overlayFromRgba, blit, mix, sample, line };
+module.exports = { makeFrame, yuvColor, fill, fromRgb, toRgb, overlayFromRgba, blit, mix, slide, sample, line };

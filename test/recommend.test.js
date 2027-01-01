@@ -10,14 +10,14 @@ process.env.SGT_CACHE_DIR = path.join(TMP, 'cache');
 const { test, before, beforeEach, after } = require('node:test');
 const assert = require('node:assert');
 const runtimePaths = require('../src/runtime-paths');
-const { getDb, closeDb } = require('../src/db/database');
+const { getDb, closeDb, openCatalog } = require('../src/db/database');
 const { recommend } = require('../src/services/recommend');
 
 const ROOT = path.join(TMP, 'photos');
 let db;
 
 before(() => {
-  runtimePaths.setActive({ baseDir: TMP, sgDir: path.join(TMP, '.smartgallery'), name: 'R' });
+  runtimePaths.setActive({ baseDir: TMP, sgDir: path.join(TMP, '.smartgallery'), name: 'R' }); openCatalog(path.join(runtimePaths.paths().cacheDir, 'gallery.db'), { create: true }).close();
   db = getDb();
   db.prepare('INSERT INTO directories (id, path) VALUES (1, ?)').run(ROOT);
 });

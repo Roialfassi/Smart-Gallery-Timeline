@@ -138,8 +138,8 @@ function motionWindow(index, p, pane, tex) {
   return { x: roomX * (1 + 0.7 * dx), y: roomY * (1 + 0.7 * dy), s };
 }
 
-function textureSize(pane, motion) {
-  const z = motion === 'kenburns' ? MAX_ZOOM : 1;
+function textureSize(pane, motion, zoom = MAX_ZOOM) {
+  const z = motion === 'kenburns' ? zoom : 1;
   return { w: even(pane.w * z), h: even(pane.h * z) };
 }
 

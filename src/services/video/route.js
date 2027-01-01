@@ -115,7 +115,8 @@ function gridStep(span) {
  * The layer that never changes: sea, land, borders, grid and the whole route
  * faintly. Rendered once per export.
  */
-function staticMapSvg({ proj, links, countries, geo, k }) {
+function staticMapSvg({ proj, links, countries, geo, k, colours = {} }) {
+  const { land = LAND, sea = SEA, border = BORDER, line: route = '#5aa9ff' } = colours;
   const { w, h, view } = proj;
   // The bundled outlines are accurate to about a kilometre. Zoomed in further
   // than this they would put beach photos in the sea, so show plain land.
@@ -139,11 +140,11 @@ function staticMapSvg({ proj, links, countries, geo, k }) {
     last = p;
   });
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">` +
-    `<rect width="${w}" height="${h}" fill="${detailed ? LAND : SEA}"/>` +
-    (detailed ? '' : `<path d="${outlines(countries, proj)}" fill="${LAND}" stroke="${BORDER}" stroke-width="${1.4 * k}" stroke-linejoin="round"/>`) +
+    `<rect width="${w}" height="${h}" fill="${detailed ? land : sea}"/>` +
+    (detailed ? '' : `<path d="${outlines(countries, proj)}" fill="${land}" stroke="${border}" stroke-width="${1.4 * k}" stroke-linejoin="round"/>`) +
     `<path d="${grid}" stroke="${GRID}" stroke-opacity="0.05" stroke-width="${Math.max(1, k)}" fill="none"/>` +
-    `<path d="${solid}" stroke="#5aa9ff" stroke-opacity="0.45" stroke-width="${3 * k}" stroke-linecap="round" fill="none"/>` +
-    `<path d="${hops}" stroke="#5aa9ff" stroke-opacity="0.55" stroke-width="${2 * k}" stroke-dasharray="${2 * k} ${9 * k}" stroke-linecap="round" fill="none"/>` +
+    `<path d="${solid}" stroke="${route}" stroke-opacity="0.45" stroke-width="${3 * k}" stroke-linecap="round" fill="none"/>` +
+    `<path d="${hops}" stroke="${route}" stroke-opacity="0.55" stroke-width="${2 * k}" stroke-dasharray="${2 * k} ${9 * k}" stroke-linecap="round" fill="none"/>` +
     (proj.spanLat < 2 && geo.length ? locator(countries, geo[0], proj, k) : '') + '</svg>';
 }
 

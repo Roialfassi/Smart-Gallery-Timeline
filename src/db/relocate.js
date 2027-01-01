@@ -22,6 +22,13 @@ const FILE_COLUMNS = [
   'orientation', 'width', 'height',
 ];
 
+/** What the user can correct (services/corrections.js), by the column that says they did. */
+const SAID = {
+  placed: ['latitude', 'longitude', 'country_code', 'city'],
+  dated: ['date_taken', 'date_local', 'tz_offset', 'tz_source', 'date_source'],
+};
+const RECORDED = [...SAID.placed, ...SAID.dated].join(', ');
+
 /**
  * Fold two rows for the same photo into one. The older row (lower id) survives
  * with everything the user added to either; `fileFrom` names the row whose file
@@ -32,6 +39,8 @@ function mergePhotos(db, a, b, fileFrom) {
   const drop = Math.max(a, b);
   const ids = { keep, drop };
   const file = db.prepare('SELECT * FROM photos WHERE id = ?').get(fileFrom);
+  const recorded = db.prepare('SELECT * FROM photo_recorded WHERE photo_id = ?').get(fileFrom);
+  const both = [keep, drop].map((id) => db.prepare('SELECT * FROM photos WHERE id = ?').get(id));
   const run = (sql) => db.prepare(sql).run(ids);
 
   run(`INSERT INTO photo_tags (photo_id, tag_id, source)
@@ -61,7 +70,13 @@ function mergePhotos(db, a, b, fileFrom) {
        WHERE id = @keep`); // 'active' sorts before 'missing'
   run('DELETE FROM photos WHERE id = @drop');
   db.prepare(`UPDATE photos SET ${FILE_COLUMNS.map((c) => `${c} = @${c}`).join(', ')} WHERE id = @keep`)
-    .run({ ...file, keep });
+    .run({ ...file, ...recorded, keep });
+  // Where and when the user said it was taken, on top of what the file says.
+  db.prepare('DELETE FROM photo_recorded WHERE photo_id = ?').run(keep);
+  db.prepare('UPDATE photos SET placed = 0, dated = 0 WHERE id = ?').run(keep);
+  const said = Object.keys(SAID).map((flag) => [flag, both.find((p) => p[flag])]).filter(([, p]) => p);
+  if (said.length) db.prepare(`INSERT INTO photo_recorded (photo_id, ${RECORDED}) SELECT id, ${RECORDED} FROM photos WHERE id = ?`).run(keep);
+  for (const [flag, p] of said) db.prepare(`UPDATE photos SET ${flag} = 1, ${SAID[flag].map((c) => `${c} = @${c}`).join(', ')} WHERE id = @keep`).run({ ...p, keep });
   return keep;
 }
 

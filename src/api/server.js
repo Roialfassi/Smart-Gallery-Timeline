@@ -7,7 +7,7 @@ const { EventEmitter } = require('events');
 const config = require('../config');
 const pkg = require('../../package.json');
 const runtimePaths = require('../runtime-paths');
-const { getDb, getMeta } = require('../db/database');
+const { getDb, getMeta, refusal } = require('../db/database');
 const security = require('./security');
 const queries = require('./queries');
 const thumbnails = require('../services/thumbnails');
@@ -21,16 +21,21 @@ const tags = require('./tags');
 const { exportMp4, exportStory, renderStoryStill, estimateExport, renderPreviewFrame } = require('../services/exportvideo');
 const project = require('../services/project');
 const stories = require('../services/stories');
+const memories = require('../services/memories');
+const evaluation = require('../services/analysis/evaluation');
+const search = require('../services/search');
 const { findDuplicateGroups } = require('../db/duplicates');
 const importer = require('../services/importer');
 const fsbrowse = require('../services/fsbrowse');
 const { isBrowserNative } = require('../services/imagedecode');
 const { libraryRoutes, copies, imageVersion } = require('./library-routes');
 const analysis = require('../services/analysis/engine');
+const discovery = require('../services/discovery/engine');
+const backups = require('../db/backups');
 
 const MIME = {
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png',
-  '.webp': 'image/webp', '.heic': 'image/heic', '.heif': 'image/heif',
+  '.webp': 'image/webp', '.tif': 'image/tiff', '.tiff': 'image/tiff', '.heic': 'image/heic', '.heif': 'image/heif',
 };
 
 function err(res, code, status, message, details) {
@@ -80,7 +85,7 @@ async function progressJob(job, meta, signal) {
     // snapshot and finalizes, instead of waiting on an event it already missed.
     scanState.terminal = { phase: 'complete', summary };
     scanBus.emit('progress', scanState.terminal);
-    if (project.getActive()) analysis.resume();
+    if (project.getActive()) resumeBackground();
     return summary;
   } catch (e) {
     scanState.running = false;
@@ -93,8 +98,15 @@ async function progressJob(job, meta, signal) {
   }
 }
 
-const runScan = (targetPath, { confirmMissing = false } = {}) =>
-  runProgressJob((onProgress, signal) => scanDirectory(targetPath, { onProgress, signal, confirmMissing }), { path: targetPath });
+const runScan = (targetPath, { confirmMissing = false, quiet = false } = {}) =>
+  runProgressJob((onProgress, signal) => scanDirectory(targetPath, { onProgress, signal, confirmMissing }), { path: targetPath, quiet });
+
+/** The app looks for new photos by itself. That never holds up something the user asked for; what it found so far is kept. */
+async function endQuietScan() {
+  if (!scanState.running || !scanState.quiet || !scanJob) return;
+  scanJob.controller.abort();
+  await scanJob.done;
+}
 
 /** In-process MP4 export coordinator: one export at a time, progress via SSE. */
 const exportBus = new EventEmitter();
@@ -173,12 +185,24 @@ function busyJob() {
 // Analysis waits for these; it never holds up opening another library, see below.
 analysis.waitFor(() => (scanState.running ? 'scan' : exportState.running ? 'video' : copies.running() ? 'copies' : null));
 
+discovery.waitFor(() => (scanState.running ? 'scan' : exportState.running ? 'video' : copies.running() ? 'copies' : null));
+
+// Another computer has the library now, so nothing here may write to it any more.
+project.onLost(() => { shutdown().catch((e) => console.error(`[project] ${e.message}`)); });
+
+/** What goes on by itself in an open library: each only if the user wants it. */
+function resumeBackground() {
+  analysis.resume();
+  discovery.resume();
+  backups.schedule();
+}
+
 /**
  * Stop background work and close the catalog, for a clean exit. Waits a bounded
  * time: a job stuck on a dead network drive must not keep the app from closing.
  */
 async function shutdown({ timeoutMs = 5000 } = {}) {
-  const jobs = [analysis.stop()];
+  const jobs = [analysis.stop(), discovery.stop(), discovery.closeSearch(), require('../services/discovery/model').cancel()];
   if (scanState.running && scanJob) { scanJob.controller.abort(); jobs.push(scanJob.done); }
   if (exportState.running && exportJob) { exportJob.controller.abort(); jobs.push(exportJob.done); }
   if (copies.running()) jobs.push(copies.stop());
@@ -231,7 +255,10 @@ function createApp() {
   });
 
   // Can the photo folder be read, or is its drive unplugged?
-  app.get('/api/projects/connection', wrap(async (req, res) => res.json({ connected: await project.isConnected() })));
+  app.get('/api/projects/connection', wrap(async (req, res) => {
+    if (!project.getActive() && project.closedBy()) return res.json({ connected: false, closed: project.closedBy() });
+    return res.json({ connected: await project.isConnected() });
+  }));
   app.get('/api/projects/recent', wrap(async (req, res) => {
     res.json({ projects: await project.listRecentChecked() });
   }));
@@ -242,24 +269,27 @@ function createApp() {
   }));
 
   // Every route that (re)activates a project must not run while a job is in flight.
-  app.use(['/api/projects/new', '/api/projects/open', '/api/projects/demo', '/api/projects/link', '/api/projects/reconnect'], async (req, res, next) => {
+  // Settled first, so that the refusal below is only for jobs the user started.
+  app.use(['/api/projects/new', '/api/projects/open', '/api/projects/demo', '/api/projects/link', '/api/projects/reconnect', '/api/projects/restore', '/api/projects/start-again'], async (req, res, next) => {
+    await endQuietScan();
     const busy = busyJob();
     if (!busy) {
-      await analysis.stop(); // it continues where it was when this library is opened again
-      res.on('finish', () => { if (project.getActive() && !busyJob()) analysis.resume(); });
+      await Promise.all([analysis.stop(), discovery.stop()]); // they continue where they were when this library is opened again
+      await discovery.closeSearch();
+      res.on('finish', () => { if (project.getActive() && !busyJob()) resumeBackground(); });
       return next();
     }
-    return err(res, 'WRITE_LOCK_FAILED', 409, `Wait for ${busy} to finish before switching projects.`);
+    return err(res, 'WRITE_LOCK_FAILED', 409, `Wait for ${busy} to finish before switching libraries.`);
   });
 
   app.post('/api/projects/new', wrap((req, res) => {
     const { baseDir, name, confirmed } = req.body || {};
     if (!baseDir || !String(baseDir).trim()) {
-      return err(res, 'INVALID_IMAGE_FORMAT', 400, 'A base folder is required.');
+      return err(res, 'INVALID_IMAGE_FORMAT', 400, 'Choose a folder for the library.');
     }
     if (project.isProject(baseDir)) {
       return err(res, 'WRITE_LOCK_FAILED', 409,
-        'That folder already contains a Smart Gallery project — open it instead.', { path: baseDir });
+        'That folder is already a library. Choose Open a library instead.', { path: baseDir });
     }
     // A new project indexes its folder straight away, so check risky places first.
     const warnings = fsbrowse.locationWarnings(baseDir);
@@ -276,7 +306,7 @@ function createApp() {
 
   // Browse a folder where it is. Nothing is written into it.
   app.post('/api/projects/link', wrap((req, res) => {
-    const { baseDir, name, confirmed } = req.body || {};
+    const { baseDir, name, confirmed, separate } = req.body || {};
     if (!baseDir || !String(baseDir).trim()) return err(res, 'VALIDATION_ERROR', 400, 'Choose the folder that holds your photos.');
     // Choosing a folder that is already a library just opens it.
     if (project.isProject(baseDir) || project.findLinked(baseDir)) {
@@ -286,11 +316,24 @@ function createApp() {
     if (warnings.length && confirmed !== true) {
       return err(res, 'NEEDS_CONFIRMATION', 409, warnings.map((w) => w.message).join(' '), { warnings });
     }
-    res.json({ ok: true, project: project.linkProject({ baseDir, name }), existing: false });
+    res.json({ ok: true, project: project.linkProject({ baseDir, name, separate: separate === true }), existing: false });
   }));
 
   app.post('/api/projects/reconnect', wrap((req, res) => {
     res.json({ ok: true, project: project.reconnect(req.body && req.body.baseDir) });
+  }));
+
+  // Copies of a catalog, also for a library that can't be opened any more.
+  app.get('/api/projects/backups', wrap((req, res) => res.json({ backups: project.backupsOf(req.query.baseDir, req.query.from) })));
+  app.post('/api/projects/restore', wrap((req, res) => {
+    const { baseDir, name, file } = req.body || {};
+    res.json({ ok: true, ...project.restore(baseDir, name, file) });
+  }));
+  // A new catalog for a library that lost its own. Never happens by itself.
+  app.post('/api/projects/start-again', wrap((req, res) => {
+    const { baseDir, confirmed } = req.body || {};
+    if (confirmed !== true) return err(res, 'NEEDS_CONFIRMATION', 409, 'Albums, tags, favorites, names and stories start from nothing.');
+    return res.json({ ok: true, project: project.startAgain(baseDir) });
   }));
 
   app.post('/api/projects/open', wrap((req, res) => {
@@ -371,22 +414,22 @@ function createApp() {
   // --- Guard: everything below requires an open project ---
   app.use('/api', (req, res, next) => {
     if (project.getActive()) return next();
-    return err(res, 'NO_ACTIVE_PROJECT', 409, 'No project is open. Create or open a project first.');
+    return err(res, 'NO_ACTIVE_PROJECT', 409, project.closedBy() || 'No library is open. Open one first.');
   });
 
   // Images carry the id of the project they belong to. A window left open on
   // another project must not be given this one's pictures.
   app.use(['/api/thumb', '/api/display', '/api/original'], (req, res, next) => {
     if (!req.query.p || req.query.p === project.getActive().id) return next();
-    return err(res, 'PROJECT_CHANGED', 409, 'Another project is open now. Reload this window.');
+    return err(res, 'PROJECT_CHANGED', 409, 'Another library is open now. Reload this window.');
   });
 
   // Asking how the analysis is doing is not a sign of somebody at work.
-  app.use('/api', (req, res, next) => { if (req.path !== '/analysis') analysis.touch(); next(); });
+  app.use('/api', (req, res, next) => { if (!['/analysis', '/discovery'].includes(req.path)) { analysis.touch(); discovery.touch(); } next(); });
   app.use('/api', libraryRoutes());
 
   // --- Stats ---
-  app.get('/api/stats', wrap((req, res) => res.json(queries.stats())));
+  app.get('/api/stats', wrap((req, res) => { res.json(queries.stats()); search.warm(); }));
 
   // --- Timeline (keyset pagination) ---
   app.get('/api/timeline', wrap((req, res) => res.json(queries.timeline(req.query))));
@@ -575,17 +618,20 @@ function createApp() {
     const active = project.getActive();
     const target = active.baseDir;
     if (!fs.existsSync(target)) {
-      return err(res, 'PATH_NOT_FOUND', 404, `Project folder does not exist: ${target}`, { path: target });
+      return err(res, 'PATH_NOT_FOUND', 404, `The photo folder can’t be reached: ${target}. Connect its drive and try again.`, { path: target });
     }
+    const quiet = !!(req.body && req.body.quiet === true);
+    if (quiet && busyJob()) return res.json({ started: false });
+    await endQuietScan();
     if (scanState.running) return err(res, 'WRITE_LOCK_FAILED', 409, 'A scan is already running');
-    runScan(target, { confirmMissing: !!(req.body && req.body.confirmMissing === true) }).catch(() => { /* surfaced via SSE */ });
-    res.json({ started: true, path: target });
+    runScan(target, { quiet, confirmMissing: !quiet && !!(req.body && req.body.confirmMissing === true) }).catch(() => { /* surfaced via SSE */ });
+    return res.json({ started: true, path: target });
   }));
 
   // --- Import: copy folders/files into the project, then scan (shared SSE) ---
   // A linked folder is browsed as it is; the app never puts files into it.
-  app.use('/api/import', (req, res, next) => {
-    if (!project.getActive().linked) return next();
+  app.use('/api/import', async (req, res, next) => {
+    if (!project.getActive().linked) { await endQuietScan(); return next(); }
     return err(res, 'LINKED_LIBRARY', 409, 'This library shows a folder without changing it. Add photos to the folder yourself, then refresh.');
   });
 
@@ -651,20 +697,35 @@ function createApp() {
   }));
 
   // --- Stories ---
+  app.get('/api/story-themes', (req, res) => res.json({ themes: stories.THEMES }));
   app.get('/api/stories', wrap((req, res) => res.json({ stories: stories.list() })));
-  app.post('/api/stories', wrap((req, res) => {
+  app.get('/api/stories/ideas', wrap((req, res) => res.json({ events: memories.storyIdeas() })));
+  app.post('/api/stories', wrap(async (req, res) => {
     const { ids, title, length, options } = req.body || {};
     if (!Array.isArray(ids) || !ids.length || !ids.every((v) => Number.isSafeInteger(v) && v > 0)) return err(res, 'VALIDATION_ERROR', 400, 'Choose some photos first.');
-    res.json(stories.create(ids, { title, length, options }));
+    res.json(await stories.make(ids, { title, length, options }));
   }));
   app.get('/api/stories/:id', wrap((req, res) => res.json(stories.get(req.params.id))));
   app.put('/api/stories/:id', wrap((req, res) => res.json(stories.update(req.params.id, req.body || {}))));
-  app.post('/api/stories/:id/rebuild', wrap((req, res) => res.json(stories.rebuild(req.params.id, req.body || {}))));
+  app.post('/api/stories/:id/rebuild', wrap(async (req, res) => res.json(await stories.rebuild(req.params.id, req.body || {}))));
+  // What happened to a story in the page; kept only while the user counts how good suggestions are.
+  app.post('/api/stories/:id/noted', wrap((req, res) => {
+    const id = stories.get(req.params.id).id;
+    const { watched, seconds, stars } = req.body || {};
+    if (watched) evaluation.storyWatched(id);
+    if (seconds) evaluation.storyActive(id, seconds);
+    if (stars) evaluation.storyRated(id, stars);
+    res.json({ ok: true });
+  }));
+  app.get('/api/stories/:id/drafts', wrap((req, res) => res.json({ drafts: stories.drafts(req.params.id) })));
+  app.post('/api/stories/:id/drafts', wrap(async (req, res) => res.json(await stories.another(req.params.id, req.body && req.body.kind))));
+  app.post('/api/stories/:id/drafts/:draft/use', wrap((req, res) => res.json(stories.useDraft(req.params.id, req.params.draft))));
+  app.delete('/api/stories/:id/drafts/:draft', wrap((req, res) => { stories.removeDraft(req.params.id, req.params.draft); res.json({ ok: true }); }));
   app.delete('/api/stories/:id', wrap((req, res) => { stories.remove(req.params.id); res.json({ ok: true }); }));
   app.get('/api/stories/:id/alternatives', wrap((req, res) => res.json({ ids: stories.alternatives(req.params.id, Number(req.query.photo)) })));
   app.get('/api/stories/:id/estimate', wrap((req, res) => res.json(stories.estimate(req.params.id))));
   app.get('/api/stories/:id/still', wrap(async (req, res) => {
-    const image = await renderStoryStill({ storyId: req.params.id, sceneId: String(req.query.scene) });
+    const image = await renderStoryStill({ storyId: req.params.id, sceneId: String(req.query.scene), look: { theme: req.query.theme, aspect: req.query.aspect } });
     res.set('Cache-Control', 'no-store').type('image/jpeg').send(image);
   }));
   app.post('/api/stories/:id/analyse', wrap((req, res) => res.json(analysis.start({ only: stories.sourceOf(req.params.id) }))));
@@ -736,6 +797,9 @@ function createApp() {
     if (e.errorCode && e.status) return err(res, e.errorCode, e.status, e.message, e.details);
     if (['VALIDATION_ERROR', 'ALREADY_A_PROJECT', 'DIFFERENT_FOLDER'].includes(e.errorCode)) return err(res, e.errorCode, 400, e.message, e.details);
     if (e.errorCode === 'PATH_NOT_FOUND') return err(res, e.errorCode, 404, e.message, e.details);
+    if (['CATALOG_MISSING', 'CATALOG_UNREADABLE', 'CATALOG_TOO_NEW', 'LIBRARY_MOVED', 'BUSY', 'PERMISSION_DENIED', 'DISK_FULL'].includes(e.errorCode)) return err(res, e.errorCode, 409, e.message, e.details);
+    const plain = refusal(e);
+    if (plain) return err(res, plain.errorCode, plain.status, plain.message);
     err(res, 'INTERNAL_ERROR', 500, e.message || 'Unexpected error');
   });
 

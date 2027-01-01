@@ -113,7 +113,7 @@ async function main() {
   });
   await step('review: look at the photos, stop, continue', async () => {
     await page.click('#libraryBtn');
-    await press('.menu-item', 'Review photos');
+    await press('.menu-item', 'Clean up');
     await page.until("App.view === 'review' && !!document.querySelector('#view-review .notice .btn-primary')");
     await page.shot('31-review-start');
     await press('#view-review .notice .btn-primary', 'Look at my photos');
@@ -231,8 +231,8 @@ async function main() {
     await page.key('Escape');
     await page.until(noDialog);
   });
-  await step('stories are kept with the albums, in both themes', async () => {
-    await page.click('.rail [data-view="albums"]');
+  await step('stories have a page of their own, in both themes', async () => {
+    await page.click('.rail [data-view="stories"]');
     await page.until("document.querySelectorAll('.story-cover').length === 2");
     await page.js("Prefs.set('theme', 'dark')");
     await page.until("document.querySelectorAll('.story-cover img.loaded').length === 2");

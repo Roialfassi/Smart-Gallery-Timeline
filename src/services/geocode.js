@@ -363,9 +363,11 @@ function regeocodeAll(db, { force = false } = {}) {
     const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(META_KEY);
     if (row && row.value === version) return { ...result, skipped: true };
   }
+  // Places the user gave keep their country, even for a town on the border.
+  const placed = db.pragma('table_info(photos)').some((c) => c.name === 'placed') ? ' AND placed = 0' : '';
   db.transaction(() => {
     const rows = db.prepare(
-      'SELECT id, latitude, longitude, country_code FROM photos WHERE latitude IS NOT NULL OR longitude IS NOT NULL'
+      `SELECT id, latitude, longitude, country_code FROM photos WHERE (latitude IS NOT NULL OR longitude IS NOT NULL)${placed}`
     ).all();
     const setCountry = db.prepare('UPDATE photos SET country_code = ? WHERE id = ?');
     const clear = db.prepare('UPDATE photos SET latitude = NULL, longitude = NULL, country_code = NULL WHERE id = ?');

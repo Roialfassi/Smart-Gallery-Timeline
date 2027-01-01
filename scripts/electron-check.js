@@ -35,6 +35,24 @@ async function main() {
     await page.key('Escape');
     await page.click('.rail [data-view="map"]');
     await page.until("document.querySelectorAll('.map-pin').length > 0");
+    // A folder dragged in from Explorer, onto the first screen.
+    const folder = path.join(tmp, 'Dropped photos');
+    const demo = path.join(__dirname, '..', 'demo-photos');
+    fs.cpSync(path.join(demo, fs.readdirSync(demo).find((d) => d.startsWith('London'))), folder, { recursive: true });
+    const count = fs.readdirSync(folder).length;
+    await page.js('Projects.showLauncher(true)');
+    const drag = (type) => page.send('Input.dispatchDragEvent', { type, x: 400, y: 300, data: { items: [], files: [folder], dragOperationsMask: 1 } });
+    await drag('dragEnter');
+    // A pointer over the window keeps sending this; the hint goes away soon after the last one.
+    let over = true;
+    const hovering = (async () => { while (over) { await drag('dragOver'); await new Promise((r) => setTimeout(r, 50)); } })();
+    try {
+      await page.until("!!document.querySelector('.drop-hint')");
+      await page.shot('e4-drop');
+    } finally { over = false; await hovering; }
+    await drag('drop');
+    await page.until(`App.project && App.project.name === 'Dropped photos' && App.project.linked && !App.busy() && App.stats && App.stats.total === ${count} && document.querySelector('#launcher').hidden && !document.querySelector('.drop-hint')`, 20000);
+    if (fs.readdirSync(folder).length !== count) throw new Error('The dropped folder was changed');
     if (page.errors.length) throw new Error(page.errors.join('\n'));
     console.log(`ok    the desktop app works\nScreenshots: ${shots}`);
   } finally {

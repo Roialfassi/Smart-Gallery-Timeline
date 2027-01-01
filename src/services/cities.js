@@ -23,7 +23,7 @@ let index = null;
 
 function load() {
   if (index) return index;
-  index = { version: 'none', cells: new Map() };
+  index = { version: 'none', cells: new Map(), all: [] };
   try {
     const data = JSON.parse(fs.readFileSync(path.join(config.paths.dataDir, 'cities.json'), 'utf8'));
     for (const c of data.cities) {
@@ -31,10 +31,14 @@ function load() {
       if (!index.cells.has(key)) index.cells.set(key, []);
       index.cells.get(key).push(c);
     }
+    index.all = data.cities;
     index.version = `${data.version}/${LOOKUP_VERSION}`;
   } catch (_) { /* without the list, photos simply have no city */ }
   return index;
 }
+
+/** Every city: [name, country code, latitude, longitude, thousands of people]. */
+const listCities = () => load().all;
 
 /** City name for a coordinate, or null when none is near. Only cities of `iso` count, if given. */
 function cityForCoord(latitude, longitude, iso) {
@@ -75,7 +79,7 @@ function refreshCities(db) {
   db.transaction(() => {
     const set = db.prepare('UPDATE photos SET city = ? WHERE id = ?');
     const known = new Map(); // photos cluster heavily, so most lookups repeat
-    for (const p of db.prepare('SELECT id, latitude, longitude, country_code, city FROM photos WHERE latitude IS NOT NULL').all()) {
+    for (const p of db.prepare('SELECT id, latitude, longitude, country_code, city FROM photos WHERE latitude IS NOT NULL AND placed = 0').all()) {
       const key = `${p.latitude.toFixed(3)},${p.longitude.toFixed(3)},${p.country_code}`;
       if (!known.has(key)) known.set(key, cityForCoord(p.latitude, p.longitude, p.country_code));
       if (known.get(key) !== p.city) { set.run(known.get(key), p.id); changed++; }
@@ -85,4 +89,4 @@ function refreshCities(db) {
   return changed;
 }
 
-module.exports = { cityForCoord, refreshCities };
+module.exports = { cityForCoord, listCities, refreshCities };

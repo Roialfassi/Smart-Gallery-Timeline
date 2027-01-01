@@ -66,6 +66,15 @@ class PhotoGrid {
     this.resize.observe(scroller);
     this.canvas.addEventListener('click', (e) => this.clicked(e));
     this.canvas.addEventListener('keydown', (e) => this.key(e));
+    this.canvas.addEventListener('contextmenu', (e) => {
+      const t = e.target.closest('.tile');
+      if (!t) return;
+      e.preventDefault();
+      this.setFocus(t.index, false);
+      const id = this.data.ids[t.index];
+      const box = t.getBoundingClientRect(); // the menu key has no pointer position
+      Actions.photoMenu(id, e.clientX || box.left + 20, e.clientY || box.top + 20, { tile: t, open: () => this.options.onOpen(id, this.data.ids), select: () => this.pick(t.index, false) });
+    });
     if (options.onReorder) this.enableDrag();
     Selection.onChange(() => this.paintSelection());
   }
@@ -76,7 +85,11 @@ class PhotoGrid {
     this.lastPicked = null;
     this.focusIndex = 0;
     // Pictures already on screen are kept, so that new results don't flash or load again.
-    this.spare = new Map([...this.live.values()].map((t) => [Number(t.dataset.id), t]));
+    // Data can arrive twice before anything is drawn, e.g. while another view is open: what was
+    // kept the first time is still in the page and must not be forgotten there.
+    const keep = this.spare || new Map();
+    for (const t of this.live.values()) { const id = Number(t.dataset.id); if (keep.has(id)) this.drop(t); else keep.set(id, t); }
+    this.spare = keep;
     this.live.clear();
     this.clear();
     this.relayout(anchor);
@@ -100,7 +113,8 @@ class PhotoGrid {
 
   relayout(anchor = this.anchor()) {
     const width = this.canvas.clientWidth;
-    if (!width) return;
+    // Not visible now: forget the old rows, which belong to other photos, and work it out when it is.
+    if (!width) { this.rows = 0; this.width = 0; return; }
     this.width = width;
     const { ids, shapes, sections } = this.data;
     const target = this.rowHeight;

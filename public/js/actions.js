@@ -79,8 +79,11 @@ const Actions = (function () {
     $('input', d).focus();
   });
 
-  const showOnMap = (scope) => App.openWith('map', scope);
+  const showOnMap = (scope) => App.openWith('map/show', scope);
   const play = (scope) => App.openWith('slideshow', scope, { play: true });
+  /** Places and dates are only ever changed on the Tag side of the map. */
+  const tag = ({ ids, title }) => { Selection.clear(); App.openWith('map/tag', { ids, title }); };
+  const sayWhere = (ids) => tag({ ids, title: ids.length === 1 ? 'one photo' : photosText(ids.length) });
   const makeVideo = (scope) => VideoMaker.open(scope);
   const makeStory = (scope) => Story.make(scope);
 
@@ -123,6 +126,30 @@ const Actions = (function () {
       { label: 'Undo', run: attempt(async () => { await API.post('/api/photos/hide', { ids, hidden: false }); App.refreshAll(); }) });
   });
 
+  /** Right-click on a photo: for the whole selection when the photo is part of it, else for that one. */
+  const photoMenu = attempt(async (id, x, y, { tile, open, select }) => {
+    const many = Selection.size > 1 && Selection.has(id);
+    const scope = many ? await selected() : { ids: [id], title: 'one photo', what: 'this photo' };
+    const { ids } = scope;
+    const native = window.sgtNative && window.sgtNative.isElectron ? window.sgtNative : null;
+    menuAt(x, y, [
+      !many && { label: 'Open', ic: 'image', run: open },
+      !many && { label: Selection.has(id) ? 'Unselect' : 'Select', ic: 'check', run: select },
+      !many && '-',
+      { label: 'Favorite', ic: 'heart', run: () => toggleFavorite(ids) },
+      { label: 'Add to album…', ic: 'album', run: () => addToAlbum(ids) },
+      { label: 'Tags…', ic: 'tag', run: () => editTags(ids) },
+      many && { label: 'Create story', ic: 'story', run: () => makeStory(scope) },
+      '-',
+      App.stats && App.stats.geotagged > 0 && { label: 'Show on map', ic: 'map', run: () => showOnMap(scope) },
+      { label: many ? 'Say where or when they were taken…' : 'Say where or when it was taken…', ic: 'pin', run: () => sayWhere(ids) },
+      !many && native && { label: 'Show in folder', ic: 'folder', run: attempt(async () => native.showItemInFolder((await API.get(`/api/photos/${id}`)).file_path)) },
+      { label: many ? 'Export copies…' : 'Export a copy…', ic: 'copy', run: () => exportCopies(ids) },
+      '-',
+      { label: 'Hide from library', ic: 'hide', note: many ? 'Files are untouched' : 'File is untouched', run: () => hideFromLibrary(ids) },
+    ], tile);
+  });
+
   /* ------------------------------ selection bar ------------------------------ */
 
   function initBar() {
@@ -136,8 +163,9 @@ const Actions = (function () {
         album && Selection.size === 1 && { label: 'Use as album cover', ic: 'image', run: act(async ([coverPhotoId]) => { await API.patch(`/api/albums/${album.id}`, { coverPhotoId }); Selection.clear(); Albums.refresh(); toast('Album cover changed'); }) },
         album && '-',
         { label: 'Create video…', ic: 'video', note: 'Exactly these photos, one after another', run: act(makeVideo, true) },
+        { label: 'Say where or when they were taken…', ic: 'pin', run: act(sayWhere) },
         { label: 'Export copies…', ic: 'copy', run: act(exportCopies) },
-        { label: 'Protect from suggestions', ic: 'shield', note: 'Review photos won’t list them', run: act((ids) => protect(ids, true)) },
+        { label: 'Protect from suggestions', ic: 'shield', note: 'Clean up won’t list them', run: act((ids) => protect(ids, true)) },
         '-',
         { label: 'Hide from library', ic: 'hide', note: 'Files are untouched', run: act(hideFromLibrary) },
       ]);
@@ -146,16 +174,19 @@ const Actions = (function () {
       button('Favorite', { ic: 'heart', cls: 'bar-btn', run: act(toggleFavorite) }),
       button('Add to album', { ic: 'album', cls: 'bar-btn', run: act(addToAlbum) }),
       button('Tags', { ic: 'tag', cls: 'bar-btn', run: act(editTags) }),
-      button('Show on map', { ic: 'map', cls: 'bar-btn', run: act(showOnMap, true) }),
+      button('Show on map', { ic: 'map', cls: 'bar-btn needs-place', run: act(showOnMap, true) }),
       button('Slideshow', { ic: 'play', cls: 'bar-btn', run: act(play, true) }),
       button('Create story', { ic: 'story', cls: 'bar-btn', run: act(makeStory, true) }),
       more,
     ];
+    const wrong = button('Not this', { ic: 'close', cls: 'bar-btn', title: 'These don’t show what I searched for', run: act((ids) => Found.notThis(ids)) });
+    tools.unshift(wrong);
     const count = el('strong', '');
     count.setAttribute('role', 'status');
     bar.append(button('Clear selection', { ic: 'close', cls: 'icon-btn', iconOnly: true, run: () => Selection.clear() }), count, el('span', 'bar-gap'), ...tools);
     Selection.onChange(() => {
       bar.hidden = !Selection.size;
+      wrong.hidden = App.view !== 'found';
       document.body.classList.toggle('has-selection', Selection.size > 0);
       const here = App.visibleIds();
       const elsewhere = here && Selection.size ? Selection.size - here.reduce((n, id) => n + (Selection.has(id) ? 1 : 0), 0) : 0;
@@ -168,5 +199,5 @@ const Actions = (function () {
     }, true);
   }
 
-  return { initBar, favorite, toggleFavorite, addToAlbum, editTags, showOnMap, play, makeVideo, makeStory, protect, exportCopies, hideFromLibrary };
+  return { initBar, photoMenu, favorite, toggleFavorite, addToAlbum, editTags, showOnMap, tag, play, makeVideo, makeStory, protect, exportCopies, hideFromLibrary };
 })();

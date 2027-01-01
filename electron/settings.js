@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const DEFAULTS = { autoCheck: true, lastCheckAt: 0, skippedVersion: null, updateDir: null, window: null };
+const DEFAULTS = { autoCheck: true, lastCheckAt: 0, skippedVersion: null, updateDir: null, window: null, port: 0 };
 
 function createSettings(file, log = console) {
   let values = { ...DEFAULTS };

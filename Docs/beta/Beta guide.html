@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Smart Gallery Timeline: guide for testers</title>
+<style>
+  :root { --ink: #1c2733; --soft: #55636f; --line: #d5dde3; --link: #1d5a96; --tint: #eef4f8; color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; color: var(--ink); background: #fff; font: 17px/1.55 "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 42rem; margin: 0 auto; padding: 2.5rem 1.25rem 5rem; }
+  h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 .5rem; }
+  h2 { font-size: 1.5rem; line-height: 1.25; margin: 0 0 .75rem; }
+  h3 { font-size: 1.05rem; margin: 1.5rem 0 .25rem; }
+  p, ol, ul, table { margin: 0 0 1rem; }
+  li { margin-bottom: .45rem; }
+  a { color: var(--link); }
+  a:focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }
+  section { padding-top: 2.5rem; margin-top: 2.5rem; border-top: 1px solid var(--line); }
+  .important { background: var(--tint); padding: 1rem 1.2rem; border-radius: 8px; }
+  .important > :last-child { margin-bottom: 0; }
+  .soft { color: var(--soft); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; vertical-align: top; padding: .55rem .9rem .55rem 0; border-bottom: 1px solid var(--line); }
+  b { font-weight: 600; }
+  .path { font-family: Consolas, monospace; font-size: .92em; overflow-wrap: anywhere; }
+  @media print { body { font-size: 11pt; } main { max-width: none; padding: 0; } section { border: 0; margin: 0; padding: 0; break-before: page; } a { color: inherit; } }
+</style>
+</head>
+<body>
+<main>
+<h1>Smart Gallery Timeline</h1>
+<p class="soft">A guide for testers, for version 0.2.0-rc.6 (a test version)</p>
+<p>The app finds trips, places and years in the photo folders you already have, and helps you look through them, search them and turn them into short videos. It runs on your own Windows computer.</p>
+<nav aria-label="Contents"><ol>
+  <li><a href="#start">Getting started</a>, one page</li>
+  <li><a href="#tour">A first look</a>, five minutes</li>
+  <li><a href="#try">Trying it properly</a>, about 40 minutes</li>
+  <li><a href="#report">When something is wrong</a></li>
+  <li><a href="#recover">Getting a library back</a></li>
+  <li><a href="#privacy">Privacy</a></li>
+  <li><a href="#limits">What it can’t do well yet</a></li>
+  <li><a href="#remove">Removing the app</a></li>
+</ol></nav>
+
+<section id="start">
+<h2>1. Getting started</h2>
+<div class="important"><p><b>Before you begin, make sure you have a copy of your photos somewhere else,</b> as you always should. The app is made not to change your photos, but this is a test version.</p></div>
+<h3>What you need</h3>
+<p>A computer with 64-bit Windows 10 or 11 and about 1 GB of free space, plus room for previews: as a rough guide, 1 to 2 GB for a large collection.</p>
+<h3>Installing</h3>
+<ol>
+  <li>Open <b>Smart Gallery Timeline Setup 0.2.0-rc.6.exe</b>.</li>
+  <li>Windows will probably say <b>Windows protected your PC</b>, because this test version isn’t signed yet. If you got the file directly from the person who invited you, choose <b>More info</b>, then <b>Run anyway</b>. If it came from anywhere else, stop.</li>
+  <li>Follow the steps. You don’t need to be an administrator.</li>
+</ol>
+<p>If you have an older version, close it and install this one over it. Don’t uninstall the old one first. Don’t go back to an older version afterwards: it may refuse to open the library. If you must, use the backup made before the update.</p>
+<h3>Starting</h3>
+<ol>
+  <li>Choose <b>Look around with demo photos</b> if you want to see it without your own photos.</li>
+  <li>Or choose <b>Browse a folder</b> and pick a folder with photos, also on an external drive. Nothing in that folder is moved, copied or changed. You can also drag the folder onto the window.</li>
+  <li>Wait while the photos are read. The app shows them meanwhile; press the heart on the ones you like, or <b>Look around now</b>. A few thousand take a minute or two.</li>
+</ol>
+<p>The other choice, <b>Make a library with copies</b>, copies photos into a new folder. For testing, <b>Browse a folder</b> is enough.</p>
+</section>
+
+<section id="tour">
+<h2>2. A first look, five minutes</h2>
+<ol>
+  <li><b>Start on Home.</b> It says what you can do. Try whichever tempts you.</li>
+  <li><b>Open an event.</b> In <b>Timeline</b>, click the title of a group of photos.</li>
+  <li><b>Look at a photo.</b> Click it. The arrow keys go on, <b>F</b> marks a favorite, <b>Esc</b> closes it.</li>
+  <li><b>Search.</b> Type a place, a year or both at the top, such as <b>Italy 2023</b>.</li>
+  <li><b>Go to a day.</b> Choose <b>Calendar</b> on the left and click a day.</li>
+  <li><b>See the map.</b> Choose <b>Map</b> and press <b>Play</b> to follow your trips through time. Photos that don’t know where they were taken? Switch from <b>Show</b> to <b>Tag</b> and say where they were: take a suggestion, type a city, click the map or drag photos onto it. The app remembers it; your photo files stay as they are. Streets are loaded from the internet only after you agree.</li>
+  <li><b>Make a story.</b> Choose <b>Stories</b> and an event. Press play. Change a photo or a title if you like, then save it as a video.</li>
+</ol>
+<p>Next time the app opens the same photos by itself, and photos you added to the folder appear on their own. Right-click a photo to see what you can do with it.</p>
+<p>If you change your mind, look for <b>Undo</b> at the bottom of the window right after an action.</p>
+</section>
+
+<section id="try">
+<h2>3. Trying it properly, about 40 minutes</h2>
+<p>Use a folder you know well, with at least one family event and one trip. Take notes in the file <b>Feedback form.txt</b>. Where you hesitate matters more than whether you succeed.</p>
+<h3>Without help, 15 minutes</h3>
+<ol>
+  <li>Find one photo you remember from years ago. How did you look for it?</li>
+  <li>Give an event a better name and put five photos in an album.</li>
+  <li>Make a story of a trip. Change two photos, lock one scene and let the app choose the rest again. Is the locked scene still there?</li>
+  <li>In <b>Map</b>, <b>Tag</b>, say where three groups of photos were taken, then look at them in <b>Show</b>. Which way of tagging did you use? Did the suggestions help?</li>
+  <li>Save the video and watch it to the end. Do titles stay long enough? Is anyone’s head cut off?</li>
+</ol>
+<h3>Similar and blurry photos, 10 minutes</h3>
+<ol>
+  <li>Choose <b>Clean up</b> on the left. Let it look at your photos.</li>
+  <li>Look at ten groups of similar photos. Would you keep the one it suggests?</li>
+  <li>Are any photos called blurry or dark that are meant to look that way?</li>
+</ol>
+<p>It only suggests. Nothing is deleted.</p>
+<h3>Questions the app asks you, 15 minutes</h3>
+<ol>
+  <li>Open <b>Settings</b>, then <b>How good are the suggestions?</b>, then <b>Try it on your photos</b>.</li>
+  <li>Where two answers are shown, one is the app’s and one comes from a simple rule. You aren’t told which, so that you can choose freely.</li>
+  <li>If you like, choose <b>Save report</b>. It holds totals only, no photos, names or places, and you see all of it first. It is saved on your computer. Nothing is sent.</li>
+</ol>
+<p>Optional: <b>Settings, Find by what photos show</b> lets you search for things like <b>birthday cake</b>. It downloads about 40 MB once. Use English words.</p>
+</section>
+
+<section id="report">
+<h2>4. When something is wrong</h2>
+<ol>
+  <li>Write down what you did, what you expected and what happened. The words of a message help most.</li>
+  <li>In the <b>Help</b> menu choose <b>Copy Diagnostics</b> and paste it below. It holds version numbers and whether each part works, not your photos or their folders.</li>
+  <li>Send it to <b>the person who invited you</b>.</li>
+</ol>
+<div class="important"><p><b>Look before you send.</b> A screenshot shows your photos and names. The log files (<b>Help, Open Logs Folder</b>) can hold names of folders and photos. Send them only if you are asked, and only what you are happy to share. A report on the project’s GitHub page can be read by everybody.</p></div>
+<p>Please report at once, and stop using that library, if a photo file has changed or disappeared, or if albums or tags are gone.</p>
+</section>
+
+<section id="recover">
+<h2>5. Getting a library back</h2>
+<p>Your photos and your library are two things. The <b>library</b> is what you added in the app: albums, tags, favorites, names and stories. If it has a problem, your photos are still there.</p>
+<table>
+<tr><th>What you see</th><th>What to do</th></tr>
+<tr><td>The photo folder can’t be reached</td><td>Connect the drive. Until then you can look around with saved previews.</td></tr>
+<tr><td>The drive has another letter now</td><td>Choose <b>Browse a folder</b> and pick the photos where they are now. The app recognizes them and offers <b>Open that library</b>.</td></tr>
+<tr><td>This library can’t be opened, or its catalog is missing</td><td>Choose the newest backup that looks right and <b>Put back</b>. If there is none, look in the Recycle Bin, or choose <b>Look for a backup in another folder</b> if you kept a copy. <b>Start again from the photos</b> is the last choice: your photos are read again, but albums, tags and stories are not there.</td></tr>
+<tr><td>This library is open on another computer</td><td>Close the app there. If that computer was switched off, wait two minutes.</td></tr>
+<tr><td>I deleted an album by mistake</td><td><b>Settings, Backups</b>. Going back can be undone too.</td></tr>
+<tr><td>The computer stopped in the middle of something</td><td>Open the app again and repeat it. If it stopped while installing, run Setup again.</td></tr>
+</table>
+<h3>Keep a copy of your own</h3>
+<p>The app makes a backup every week and before each update, on the same disk as the library. <b>Settings, Backups</b> shows where. Copy that folder to another drive now and then: if the disk fails, or somebody empties the app’s folder, only that copy helps. Backups don’t hold photos.</p>
+</section>
+
+<section id="privacy">
+<h2>6. Privacy</h2>
+<p>There is no account and nothing is counted or reported. Your photos, their names and places, your searches and your answers stay on your computer. The app uses the internet in three cases only:</p>
+<table>
+<tr><th>When</th><th>Who is asked</th><th>What they can see</th></tr>
+<tr><td>You turn on streets on the map</td><td>Esri, a map company</td><td>Your internet address and which area you look at. If your photos were taken there, that says something about you. It is off until you agree.</td></tr>
+<tr><td>You choose Find by what photos show</td><td>Hugging Face and jsDelivr</td><td>Your internet address and that the file was downloaded, once.</td></tr>
+<tr><td>The app looks for a new version, at most once a day</td><td>GitHub</td><td>Your internet address. Turn it off in the <b>Help</b> menu.</td></tr>
+</table>
+<p>A photo file is written to only if you tick <b>Also save tags inside the photo file</b>.</p>
+</section>
+
+<section id="limits">
+<h2>7. What it can’t do well yet</h2>
+<ul>
+  <li><b>It is a test version and isn’t signed,</b> so Windows warns when you install it.</li>
+  <li><b>Suggestions and stories</b> are the app’s guesses. Whether people like them is what this test is for.</li>
+  <li><b>Finding by what photos show</b> is sometimes sure and wrong, above all about small things and celebrations. English works best. Press <b>Not this</b> to leave a result out.</li>
+  <li><b>With more than about 50,000 photos</b> suggestions while you type can lag a little.</li>
+  <li><b>Videos and films</b> are not shown, only photos. RAW files from some cameras were never tried.</li>
+  <li><b>It doesn’t recognize people.</b></li>
+  <li><b>Not tried yet:</b> external hard disks, network drives, computers with 8 GB of memory or less, and a completely full disk. If you have one of these, your experience is especially useful.</li>
+  <li><b>Open a library on one computer at a time.</b> The app refuses a second one.</li>
+</ul>
+</section>
+
+<section id="remove">
+<h2>8. Removing the app</h2>
+<ol>
+  <li>Close the app.</li>
+  <li>Open Windows <b>Settings, Apps, Installed apps</b>, find <b>Smart Gallery Timeline</b> and choose <b>Uninstall</b>.</li>
+</ol>
+<p>This removes the program only. Your photos, albums, tags, stories and backups stay, so that you can install it again later and go on.</p>
+<h3>Removing everything it made</h3>
+<p>Do this only if you never want your albums, tags and stories back. It can’t be undone.</p>
+<ul>
+  <li>For folders you browsed: press <b>Windows + R</b>, type <span class="path">%AppData%</span>, press Enter and delete the folder <span class="path">smart-gallery-timeline</span>. If you tried the demo photos, they are in there too.</li>
+  <li>For a library with copies: <b>its folder holds the copies of your photos.</b> Keep it unless you are sure that you have them elsewhere. The part the app made for itself is the folder <span class="path">.smartgallery</span> inside it.</li>
+</ul>
+</section>
+</main>
+</body>
+</html>

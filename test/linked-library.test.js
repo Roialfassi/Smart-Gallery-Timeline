@@ -118,3 +118,23 @@ test('a picture may be cached only under the current image version', async () =>
   assert.notStrictEqual((await api('GET', '/api/projects/active')).body.project.imageVersion, imageVersion);
   assert.strictEqual(await cache(imageVersion), 'private, no-cache');
 });
+
+test('looking for new photos by itself never holds up what the user asks for', async () => {
+  const dir = path.join(TMP, 'Looks by itself');
+  for (let i = 0; i < 12; i++) await photo(path.join(dir, `${i}.jpg`));
+  await api('POST', '/api/projects/link', { baseDir: dir, name: 'Looks' });
+
+  assert.strictEqual((await api('POST', '/api/scan', { quiet: true })).body.started, true);
+  assert.strictEqual((await api('POST', '/api/scan', { quiet: true })).body.started, false, 'one at a time');
+  assert.strictEqual((await api('POST', '/api/scan', {})).status, 200, 'the user’s own scan takes over');
+  assert.strictEqual((await api('POST', '/api/scan', {})).status, 409, 'and is not interrupted by another');
+  assert.strictEqual((await api('POST', '/api/projects/link', { baseDir: dir })).status, 409, 'nor by opening a library');
+  while ((await api('GET', '/api/scan/status')).body.running) await new Promise((r) => setTimeout(r, 20));
+  assert.strictEqual(await total(), 12);
+
+  await photo(path.join(dir, 'later.jpg'));
+  await api('POST', '/api/scan', { quiet: true });
+  const { dir: other } = await linked('Opened meanwhile');
+  assert.strictEqual(project.getActive().baseDir, other, 'another library opens at once');
+  assert.strictEqual(await total(), 2);
+});

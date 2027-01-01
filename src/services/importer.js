@@ -43,7 +43,7 @@ function coded(errorCode, message, details) {
 
 function activeBaseDir() {
   const a = runtimePaths.getActive();
-  if (!a) throw coded('NO_ACTIVE_PROJECT', 'No active project. Open or create a project before importing.');
+  if (!a) throw coded('NO_ACTIVE_PROJECT', 'No library is open. Open one first.');
   return a.baseDir;
 }
 
@@ -320,7 +320,7 @@ async function runImport(plan, { onProgress, signal, allowDuplicates }) {
   const counts = { copied: 0, attempted: 0, skippedDuplicate: 0, copyFailed: 0 };
   const space = await measureSpace(items, allowDuplicates);
   if (!space.enough) {
-    throw coded('DISK_FULL', 'There is not enough free space on the project drive for these photos. Nothing was copied.', space);
+    throw coded('DISK_FULL', 'There is not enough free space on the library’s drive for these photos. Nothing was copied.', space);
   }
 
   // An import that was cut off may have copied photos it never got to index. Index
@@ -364,7 +364,7 @@ async function runImport(plan, { onProgress, signal, allowDuplicates }) {
 function refuseEmpty(plan, message) {
   if (plan.items.length) return;
   if (plan.inProject.length) {
-    throw coded('VALIDATION_ERROR', 'These photos are already in this project. Use Refresh to pick up changes.',
+    throw coded('VALIDATION_ERROR', 'These photos are already in this library. Choose Look for changes to pick up edits.',
       { paths: plan.inProject });
   }
   const details = { unreachable: plan.unreachable, ignored: plan.ignored };
@@ -384,7 +384,7 @@ async function importFolders({ sources = [], onProgress, signal, allowDuplicates
   const plan = await survey({ sources, signal });
   if (plan.inProject.length) {
     throw coded('VALIDATION_ERROR',
-      'That folder is already part of this project, so there is nothing to import. Use Refresh to pick up changes.',
+      'That folder is already part of this library, so there is nothing to add. Choose Look for changes to pick up edits.',
       { paths: plan.inProject });
   }
   if (!(signal && signal.aborted)) refuseEmpty(plan, 'No images found in the selected folder(s).');
@@ -403,7 +403,7 @@ async function importFiles({ files = [], subdir, onProgress, signal, allowDuplic
   const name = safeFolderName(subdir, dated);
   const destRoot = name === dated ? path.join(baseDir, dated) : uniqueSubdir(baseDir, name);
   for (const item of plan.items) item.dest = path.join(destRoot, path.basename(item.path));
-  for (const p of plan.inProject) plan.issues.push({ path: p, stage: 'copy', reason: 'Already in this project.' });
+  for (const p of plan.inProject) plan.issues.push({ path: p, stage: 'copy', reason: 'Already in this library.' });
   return runImport(plan, { onProgress, signal, allowDuplicates });
 }
 

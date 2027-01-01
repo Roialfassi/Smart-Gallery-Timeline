@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('sgtNative', {
   isElectron: true,
   pickFolders: () => ipcRenderer.invoke('pick-folders'),
   pickFiles: () => ipcRenderer.invoke('pick-files'),
+  pickPhotoDir: () => ipcRenderer.invoke('pick-photo-dir'),
   pickProjectDir: () => ipcRenderer.invoke('pick-project-dir'),
   newProjectDir: () => ipcRenderer.invoke('new-project-dir'),
   pickAudio: () => ipcRenderer.invoke('pick-audio'),

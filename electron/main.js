@@ -42,6 +42,8 @@ log.captureConsole();
 process.on('uncaughtExceptionMonitor', (e) => log.error('Uncaught exception:', e)); // Electron still shows its dialog
 process.on('unhandledRejection', (e) => log.error('Unhandled rejection:', e));
 
+const { listen } = require('./port');
+
 const settings = createSettings(path.join(app.getPath('userData'), 'settings.json'), log);
 const openExternal = createExternalOpener(shell, log);
 
@@ -55,8 +57,7 @@ let rendererCrashes = [];
 async function startEngine() {
   const api = require('../src/api/server');
   // No project is opened here, so the page always starts on the project launcher.
-  const server = api.createApp().listen(0, '127.0.0.1');
-  await new Promise((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
+  const server = await listen(api.createApp(), settings);
   return { server, api, origin: `http://127.0.0.1:${server.address().port}` };
 }
 
@@ -129,7 +130,7 @@ function refreshMenu() {
       openReleases: () => openExternal(RELEASES_URL),
       openLogs: () => shell.openPath(log.dir),
       copyDiagnostics,
-      about: () => showMessage({ type: 'info', message: TITLE, detail: `Version ${app.getVersion()}` }),
+      about: () => showMessage({ type: 'info', message: TITLE, detail: `Version ${app.getVersion()}\n\nThe work of others in this app and its licences: Settings, Licences.` }),
     },
   })));
 }
@@ -236,9 +237,12 @@ function registerIpc() {
     title: 'Choose photos to import', properties: ['openFile', 'multiSelections'],
     filters: [{ name: 'Images', extensions: files.PHOTO_EXTS }, allFiles],
   }));
-  handle('pick-project-dir', () => pickOne({ title: 'Open project folder', properties: ['openDirectory'] }));
+  handle('pick-photo-dir', () => pickOne({
+    title: 'Choose the folder that holds your photos', buttonLabel: 'Show these photos', properties: ['openDirectory'],
+  }));
+  handle('pick-project-dir', () => pickOne({ title: 'Open a library', properties: ['openDirectory'] }));
   handle('new-project-dir', () => pickOne({
-    title: 'Choose a base folder for the new project', buttonLabel: 'Create project here',
+    title: 'Where should the library go?', buttonLabel: 'Create library here',
     properties: ['openDirectory', 'createDirectory'],
   }));
   handle('pick-audio', () => pickOne({
@@ -260,13 +264,13 @@ function registerIpc() {
   const saved = new Set();
   handle('show-item-in-folder', (target) => {
     const real = saved.has(target) ? target : files.resolveInside(projectDirs(), target);
-    if (!real) throw new Error('That file is not in the open project.');
+    if (!real) throw new Error('That file is not in the open library.');
     shell.showItemInFolder(real); // selects it in Explorer, never opens it
     return true;
   });
   handle('save-file-as', async (source, suggestedName) => {
     const real = files.savableSource(projectDirs(), source);
-    if (!real) throw new Error('Only photos and videos in the open project can be saved.');
+    if (!real) throw new Error('Only photos and videos in the open library can be saved.');
     const name = files.safeFileName(suggestedName, real);
     const r = await dialog.showSaveDialog(mainWindow, {
       title: 'Save a copy',

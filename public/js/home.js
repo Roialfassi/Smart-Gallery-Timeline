@@ -6,7 +6,7 @@ const Home = (function () {
   let dirty = true;
   let day = null;
   let seq = 0;
-  const NAMES = { onThisDay: 'On this day', trips: 'Recent trips', forgotten: 'Forgotten memories', favorites: 'Favorites', recent: 'Recently added', yearInReview: 'Year in review', places: 'Places you’ve been', collections: 'Collections', storyOffer: 'the story suggestion' };
+  const NAMES = { onThisDay: 'On this day', trips: 'Recent trips', forgotten: 'Forgotten memories', favorites: 'Favorites', recent: 'Recently added', yearInReview: 'Year in review', places: 'Places you’ve been', collections: 'Collections', storyOffer: 'the story suggestion', ideas: 'What you can do', highlights: 'Big days', everyYear: 'The same month every year' };
   const TRIP = { mode: 'time', step: 8 };
   const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
@@ -29,6 +29,7 @@ const Home = (function () {
   function photoButton(id, list, cls = '') {
     const b = button('Open photo', { cls: `shot ${cls}`, iconOnly: true, run: () => Viewer.open(id, list) });
     b.removeAttribute('title');
+    b.dataset.photo = id;
     b.append(picture(API.thumb(id, cls ? 'PREVIEW' : 'GRID')));
     return b;
   }
@@ -50,7 +51,7 @@ const Home = (function () {
   function storyOffer(t) {
     const box = el('section', 'story-offer');
     box.append(picture(API.thumb(t.coverPhotoId, 'PREVIEW')));
-    const text = el('div', '', `<h2>See “${esc(t.title)}” as a one-minute video</h2><p>The app picks the best of your ${esc(photosText(t.photoCount))} and adds the route, places and dates. You can change everything before you save it.</p>`);
+    const text = el('div', '', `<h2>See “${esc(t.title)}” as a one-minute video</h2><p>The app picks the best of your ${esc(photosText(t.photoCount))} and adds ${t.isGeo ? 'the route, places' : 'titles'} and dates. You can change everything before you save it.</p>`);
     const actions = el('div', 'row');
     actions.append(button('Create story', { ic: 'story', cls: 'btn btn-primary', run: attempt(async () => Actions.makeStory(await eventScope({ id: t.groupId, title: t.title }, TRIP))) }),
       button('Not now', { cls: 'btn', run: () => hide('section', 'storyOffer', 'You can create a story from any event, album or selection') }));
@@ -60,7 +61,47 @@ const Home = (function () {
   }
   const row = (items) => { const r = el('div', 'cover-row'); r.append(...items); return r; };
 
+  /** What the app is good for, said outright, on the user's own photos. */
+  function ideas(s) {
+    const open = {
+      play: attempt(async () => {
+        const { ids } = await API.post('/api/photos/ids', { q: '' });
+        for (let i = ids.length - 1; i > 0; i--) { const k = Math.floor(Math.random() * (i + 1)); [ids[i], ids[k]] = [ids[k], ids[i]]; }
+        Actions.play({ ids: ids.slice(0, 200), title: 'photos from all your years' });
+      }),
+      describe: attempt(async () => {
+        const d = await API.get('/api/discovery');
+        if (d.model.installed && d.described >= d.total) $('#searchInput').focus(); else Discovery.setUp();
+      }),
+    };
+    const list = [
+      ['story', 'Make a video', s.event ? `One minute of “${s.event.title}” or any other event` : 'One minute with the best photos of an event', () => App.go('stories')],
+      ['check', 'Clean up', 'Find doubles, near-identical shots and blurry photos', () => App.go('review')],
+      ['play', 'Sit back and watch', 'A mix of photos from all your years', open.play],
+      ['search', 'Find what’s in a photo', 'Search for “birthday cake” or “dog on the beach”', open.describe],
+      ['calendar', 'Go to a day', 'Every day you took photos, on a calendar', () => App.go('calendar')],
+      s.located ? ['map', 'See where you’ve been', 'Trip after trip, on a map', () => App.go('map/show')] : ['pin', 'Put photos on a map', 'Say where you were, once for a whole trip', () => App.go('map/tag')],
+    ];
+    const r = el('div', 'ideas');
+    r.append(...list.map(([ic, title, text, run], i) => {
+      const b = button(title, { ic, cls: 'idea', run });
+      if (s.ids.length) b.prepend(picture(API.thumb(s.ids[i % s.ids.length])));
+      b.append(el('small', '', esc(text)));
+      return b;
+    }));
+    return r;
+  }
+
   const draw = {
+    ideas: (s) => section('ideas', 'What would you like to do?', ideas(s)),
+    highlights: (s) => section('highlights', 'Big days', row(s.map(tripCard)), { sub: 'When you took the most photos' }),
+    everyYear: (s) => section('everyYear', `${formatter({ month: 'long' })(`2024-${s.month}-01`)} through the years`, row(s.years.map((y) => {
+      const b = button(y.year, { cls: 'cover year-cover', run: () => attempt(Search.apply)(y.query) });
+      b.prepend(picture(API.thumb(y.coverPhotoId, 'PREVIEW')));
+      b.lastElementChild.className = 'cover-title';
+      b.append(el('span', 'cover-sub', photosText(y.count)));
+      return b;
+    }))),
     onThisDay(s) {
       const parts = s.years.slice(0, 3).map((y) => {
         const box = el('div', 'memory');
@@ -119,9 +160,10 @@ const Home = (function () {
     const keep = root.scrollTop;
     root.innerHTML = '';
     const inner = el('div', 'home');
-    const order = ['onThisDay', 'yearInReview', 'trips', 'forgotten', 'favorites', 'collections', 'places', 'recent'];
-    if (r.storyOffer) inner.append(storyOffer(r.storyOffer));
-    for (const name of order) if (r.sections[name]) inner.append(draw[name](r.sections[name]));
+    const order = ['ideas', 'onThisDay', 'storyOffer', 'yearInReview', 'trips', 'highlights', 'everyYear', 'forgotten', 'favorites', 'collections', 'places', 'recent'];
+    for (const name of order) {
+      if (name === 'storyOffer') { if (r.storyOffer) inner.append(storyOffer(r.storyOffer)); } else if (r.sections[name]) inner.append(draw[name](r.sections[name]));
+    }
     if (!inner.childElementCount) {
       inner.append(r.total ? emptyState({ ic: 'home', title: 'Nothing to look back on yet', text: 'Memories, trips and favorites appear here as your library grows.', actions: [button('Open the timeline', { cls: 'btn btn-primary', run: () => App.go('timeline') }), ...(r.hidden.length ? [button('Review what is hidden', { run: manageHidden })] : [])] })
         : emptyState({ ic: 'image', title: 'This library is empty', text: 'Once it has photos, your trips and memories appear here.', actions: [button('Open the timeline', { cls: 'btn btn-primary', run: () => App.go('timeline') })] }));

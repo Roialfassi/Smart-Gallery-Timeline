@@ -21,6 +21,7 @@
         <div class="search-box" id="searchBox" data-icon="search">
           <input type="text" id="searchInput" role="combobox" aria-label="Search your photos" aria-controls="searchPanel" aria-expanded="false" aria-autocomplete="list" autocomplete="off" spellcheck="false" />
           <span id="searchCount" class="search-count" role="status" hidden></span>
+          <button type="button" id="searchLook" class="btn btn-small" data-icon="image" hidden><span>Look in the pictures</span></button>
           <button type="button" id="searchClear" class="icon-btn" data-icon="close" aria-label="Clear search" title="Clear search" hidden></button>
           <button type="button" id="filterBtn" class="icon-btn" data-icon="filter" aria-label="Filters" title="Filters" aria-controls="filters"></button>
         </div>
@@ -40,9 +41,12 @@
       <nav class="rail" aria-label="Views">
         <button type="button" data-view="home" data-icon="home"><span>Home</span></button>
         <button type="button" data-view="timeline" data-icon="timeline"><span>Timeline</span></button>
+        <button type="button" data-view="calendar" data-icon="calendar"><span>Calendar</span></button>
         <button type="button" data-view="map" data-icon="map"><span>Map</span></button>
         <button type="button" data-view="albums" data-icon="album"><span>Albums</span></button>
+        <button type="button" data-view="stories" data-icon="story"><span>Stories</span></button>
         <button type="button" data-view="slideshow" data-icon="slideshow"><span>Slideshow</span></button>
+        <button type="button" data-view="review" data-icon="check"><span>Clean up</span></button>
       </nav>
       <aside id="filters" class="filters" aria-label="Filters" hidden>
         <header><h2>Filters</h2><button type="button" id="filterClose" class="icon-btn" data-icon="close" aria-label="Close filters"></button></header>
@@ -53,10 +57,13 @@
         <section class="view scroller" id="view-home" aria-label="Home" hidden></section>
         <section class="view" id="view-timeline" aria-label="Timeline" hidden></section>
         <section class="view" id="view-event" aria-label="Event" hidden></section>
+        <section class="view" id="view-found" aria-label="Photos that show something" hidden></section>
+        <section class="view scroller" id="view-calendar" aria-label="Calendar" hidden></section>
+        <section class="view scroller" id="view-stories" aria-label="Stories" hidden></section>
         <section class="view" id="view-map" aria-label="Map" hidden></section>
         <section class="view" id="view-albums" aria-label="Albums" hidden></section>
         <section class="view" id="view-story" aria-label="Story" hidden></section>
-        <section class="view scroller" id="view-review" aria-label="Review photos" hidden></section>
+        <section class="view scroller" id="view-review" aria-label="Clean up" hidden></section>
         <section class="view" id="view-slideshow" aria-label="Slideshow" hidden></section>
       </main>
     </div>
@@ -71,7 +78,13 @@
       <header>
         <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M12 12C8.4 11.4 8.4 4.8 12 3C15.6 4.8 15.6 11.4 12 12Z"/><path fill="#EA4335" transform="rotate(90 12 12)" d="M12 12C8.4 11.4 8.4 4.8 12 3C15.6 4.8 15.6 11.4 12 12Z"/><path fill="#FBBC04" transform="rotate(180 12 12)" d="M12 12C8.4 11.4 8.4 4.8 12 3C15.6 4.8 15.6 11.4 12 12Z"/><path fill="#34A853" transform="rotate(270 12 12)" d="M12 12C8.4 11.4 8.4 4.8 12 3C15.6 4.8 15.6 11.4 12 12Z"/></svg>
         <h1>See your photos again</h1>
-        <p>Trips, places and years, found in the folders you already have. Your photos stay on this computer.</p>
+        <p>Point the app at the folders you already have. Your photos stay on this computer.</p>
+        <ul class="uses">
+          <li data-icon="home"><span>Look back on this day in other years</span></li>
+          <li data-icon="story"><span>Turn an event into a one-minute video</span></li>
+          <li data-icon="search"><span>Find any photo by year, holiday, tag or place</span></li>
+          <li data-icon="check"><span>Sort out doubles and blurry photos</span></li>
+        </ul>
         <button type="button" id="lcClose" class="icon-btn" data-icon="close" aria-label="Back to the library" hidden></button>
       </header>
       <section id="lcRecentBox" hidden>
@@ -81,9 +94,10 @@
       <section>
         <h2>Start with your photos</h2>
         <div class="starts">
-          <button type="button" id="lcLink" class="start" data-icon="drive">
+          <button type="button" id="lcLink" class="start main" data-icon="folder">
             <strong>Browse a folder</strong>
-            <span>Photos stay where they are, also on an external drive. Nothing is copied into the folder, moved or changed. Albums, tags and previews are kept in the app’s own folder on this computer.</span>
+            <span>The simplest way: choose the folder that holds your photos, also on an external drive. They stay where they are. Nothing is copied into the folder, moved or changed.</span>
+            <em id="lcDrop" hidden>Or drop the folder anywhere on this window</em>
           </button>
           <button type="button" id="lcNew" class="start" data-icon="copy">
             <strong>Make a library with copies</strong>
@@ -137,10 +151,18 @@
   <script src="/js/video.js"></script>
   <script src="/js/actions.js"></script>
   <script src="/js/search.js"></script>
+  <script src="/js/discover.js"></script>
   <script src="/js/timeline.js"></script>
+  <script src="/js/places.js"></script>
+  <script src="/js/tag.js"></script>
+  <script src="/js/calendar.js"></script>
+  <script src="/js/meanwhile.js"></script>
   <script src="/js/home.js"></script>
   <script src="/js/albums.js"></script>
+  <script src="/js/stories.js"></script>
   <script src="/js/story.js"></script>
+  <script src="/js/compare.js"></script>
+  <script src="/js/judging.js"></script>
   <script src="/js/review.js"></script>
   <script src="/js/map.js"></script>
   <script src="/js/slideshow.js"></script>

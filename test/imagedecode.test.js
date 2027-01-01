@@ -23,6 +23,15 @@ test('largestEmbeddedJpeg: null when there is no JPEG', async () => {
   assert.strictEqual(await largestEmbeddedJpeg(Buffer.from('not an image at all')), null);
 });
 
+test('largestEmbeddedJpeg: skips sensor data packed as lossless JPEG, even when it is wider', async () => {
+  const jpeg = (width) => sharp({ create: { width, height: 200, channels: 3, background: '#48c' } }).jpeg().toBuffer();
+  const sensor = await jpeg(900);
+  sensor[sensor.indexOf(Buffer.from([0xff, 0xc0])) + 1] = 0xc3;
+  const raw = Buffer.concat([Buffer.from('II*'), await jpeg(300), sensor]);
+  assert.strictEqual((await sharp(await largestEmbeddedJpeg(raw)).metadata()).width, 300);
+  assert.strictEqual((await sharp(await renderJpeg(raw, 'cr2', { width: 1000, height: 1000, quality: 80 })).metadata()).width, 300);
+});
+
 test('renderJpeg: RAW formats render from the embedded preview', async () => {
   const raw = Buffer.concat([Buffer.alloc(32, 0x00), await jpeg(1600, 1000), Buffer.alloc(32, 0x00)]);
   const out = await renderJpeg(raw, 'nef', { width: 800, quality: 80 });
@@ -34,4 +43,22 @@ test('renderJpeg: RAW formats render from the embedded preview', async () => {
 test('isBrowserNative: HEIC and RAW need a server render', () => {
   assert.ok(isBrowserNative('jpg') && isBrowserNative('PNG') && isBrowserNative('webp'));
   assert.ok(!isBrowserNative('heic') && !isBrowserNative('cr2') && !isBrowserNative('dng'));
+});
+
+test('TIFF scans are photos: found, measured and shown as JPEG, as browsers cannot show them', async () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const { discover } = require('../src/services/scanner');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sgt-tiff-'));
+  try {
+    const tif = await sharp({ create: { width: 900, height: 600, channels: 3, background: '#a63' } }).tiff({ compression: 'lzw' }).toBuffer();
+    fs.writeFileSync(path.join(dir, 'Scan.TIF'), tif);
+    fs.writeFileSync(path.join(dir, 'scan2.tiff'), tif);
+    assert.strictEqual((await discover(dir)).length, 2);
+    assert.strictEqual(isBrowserNative('tif'), false);
+    assert.strictEqual(isBrowserNative('tiff'), false);
+    const m = await sharp(await renderJpeg(tif, 'tif', { width: 300, height: 300, quality: 80 })).metadata();
+    assert.deepStrictEqual([m.format, m.width], ['jpeg', 300]);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

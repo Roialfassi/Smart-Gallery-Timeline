@@ -36,7 +36,7 @@ const Slideshow = (function () {
     s.value = Prefs.get('seconds');
     label();
     s.addEventListener('input', () => { Prefs.set('seconds', Number(s.value)); label(); if (playing) schedule(); });
-    build.mapBtn = button('Map', { ic: 'map', cls: 'icon-btn', iconOnly: true, title: 'Show or hide the map', run: () => { Prefs.set('slideMap', !Prefs.get('slideMap')); drawMap(); } });
+    build.mapBtn = button('Map', { ic: 'map', cls: 'icon-btn needs-place', iconOnly: true, title: 'Show or hide the map', run: () => { Prefs.set('slideMap', !Prefs.get('slideMap')); drawMap(); } });
     c.append(button('Previous photo', { ic: 'left', cls: 'icon-btn', iconOnly: true, run: () => { pause(); go(at - 1); } }), build.play, button('Next photo', { ic: 'right', cls: 'icon-btn', iconOnly: true, run: () => { pause(); go(at + 1); } }),
       count, el('span', 'spacer'), speed, build.mapBtn, button('Full screen', { ic: 'full', cls: 'icon-btn', iconOnly: true, run: () => (document.fullscreenElement ? document.exitFullscreen() : root.requestFullscreen()) }));
     const video = button('Create video', { ic: 'video', cls: 'btn btn-primary', run: async () => { pause(); if (document.fullscreenElement) await document.exitFullscreen(); VideoMaker.open(scope()); } });
@@ -105,8 +105,8 @@ const Slideshow = (function () {
     imgs[front].classList.remove('active');
     front = 1 - front;
     const p = details.get(id);
-    $('.ss-caption', root).innerHTML = p ? `<strong>${esc([p.city, COUNTRY_NAME(p.country_code)].filter(Boolean).join(', ') || fmtDate(localDate(p)))}</strong>${p.country_code ? `<span>${esc(fmtDate(localDate(p)))}</span>` : ''}` : '';
-    incoming.alt = p ? fmtDate(localDate(p)) : '';
+    $('.ss-caption', root).innerHTML = p ? `<strong>${esc([...new Set([p.city, COUNTRY_NAME(p.country_code)])].filter(Boolean).join(', ') || dateText(p))}</strong>${p.country_code ? `<span>${esc(dateText(p))}</span>` : ''}` : '';
+    incoming.alt = p ? dateText(p) : '';
     $('.ss-seek', root).value = at;
     $('#ssCount').textContent = `${num(at + 1)} of ${num(ids.length)}`;
     drawMap();
@@ -126,12 +126,12 @@ const Slideshow = (function () {
       map = makeMap(host, { attributionControl: true, dragging: false, scrollWheelZoom: false, doubleClickZoom: false, keyboard: false });
       line = L.polyline([], { color: cssColor('--accent-strong'), weight: 3, opacity: 0.8 }).addTo(map);
       dot = L.circleMarker(here, { radius: 8, color: '#fff', weight: 2.5, fillColor: cssColor('--accent-strong'), fillOpacity: 1 }).addTo(map);
-      map.setView(here, 11);
+      map.setView(here, Streets.zoom(11));
     }
     const far = map.distance(map.getCenter(), here) > 500000;
     dot.setLatLng(here);
     line.setLatLngs(ids.slice(Math.max(0, at - 30), at + 1).map((id) => details.get(id)).filter((d) => d && d.latitude != null).map((d) => [d.latitude, d.longitude]));
-    if (far || matchMedia('(prefers-reduced-motion: reduce)').matches) map.setView(here, 11, { animate: false }); else map.panTo(here, { duration: 0.9 });
+    if (far || matchMedia('(prefers-reduced-motion: reduce)').matches) map.setView(here, Streets.zoom(11), { animate: false }); else map.panTo(here, { duration: 0.9 });
   }
 
   function schedule() { clearTimeout(timer); timer = setTimeout(() => go(at + 1), Prefs.get('seconds') * 1000); }

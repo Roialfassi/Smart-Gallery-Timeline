@@ -36,6 +36,9 @@ function button(label, { ic, cls = 'btn', run, title, iconOnly = false } = {}) {
  */
 function toast(msg, isErr, action) {
   const t = $('#toast');
+  // A chance to undo isn't taken away by news that can wait a moment.
+  if (t.dataset.on && t.querySelector('.toast-action') && !action && !isErr) { clearTimeout(t._next); t._next = setTimeout(() => toast(msg), Math.max(0, t._until - Date.now()) + 300); return; }
+  t._until = Date.now() + (action || isErr ? 6000 : 3000);
   t.textContent = msg;
   if (action) t.append(button(action.label, { cls: 'toast-action', run: () => { delete t.dataset.on; t.hidePopover(); action.run(); } }));
   t.className = isErr ? 'err' : '';
@@ -44,6 +47,8 @@ function toast(msg, isErr, action) {
   t.dataset.on = '1';
   t._timer = setTimeout(() => { delete t.dataset.on; t.hidePopover(); }, action || isErr ? 6000 : 3000);
 }
+/** Take the message away: what it offers has just been done another way. */
+function dropToast() { const t = $('#toast'); clearTimeout(t._next); clearTimeout(t._timer); delete t.dataset.on; if (t.matches(':popover-open')) t.hidePopover(); }
 /** Put the message above everything, inside the open dialog if any: the rest can't be clicked. */
 function liftToast(t) {
   if (t.matches(':popover-open')) t.hidePopover();
@@ -69,6 +74,8 @@ const fmtDayLong = formatter({ weekday: 'long', month: 'long', day: 'numeric' })
 const fmtMonth = formatter({ year: 'numeric', month: 'long' });
 const fmtMonthOnly = formatter({ month: 'short' });
 const fmtTime = formatter({ hour: '2-digit', minute: '2-digit' });
+/** The date of a photo, as far as it is known. */
+const dateText = (p) => { const d = localDate(p); return p.date_source === 'user-year' ? d.slice(0, 4) : p.date_source === 'user-month' ? fmtMonth(d) : fmtDate(d); };
 
 /* ----------------------------------- Dialogs --------------------------------- */
 
@@ -117,13 +124,14 @@ function ask({ title, label, value = '', confirm = 'Save', note = '', optional =
   });
 }
 
-/** Ask a yes/no question. Resolves to true only when confirmed. */
-function confirmBox({ title, message, confirm, danger = false }) {
+/** Ask a yes/no question. Resolves to true only when confirmed, and to 'other' for the second choice, if there is one. */
+function confirmBox({ title, message, confirm, other, danger = false }) {
   return new Promise((resolve) => {
     let yes = false;
     const d = dialog({
       title, cls: 'small', body: `<p>${esc(message)}</p>`, onClose: () => resolve(yes),
       actions: [button('Cancel', { run: () => d.close() }),
+        ...(other ? [button(other, { run: () => { yes = 'other'; d.close(); } })] : []),
         button(confirm, { cls: `btn ${danger ? 'btn-danger' : 'btn-primary'}`, run: () => { yes = true; d.close(); } })],
     });
   });
@@ -131,8 +139,18 @@ function confirmBox({ title, message, confirm, danger = false }) {
 
 /* ------------------------------------ Menus ----------------------------------- */
 
+/** A menu at the pointer. `back` gets the focus when it closes without a choice. */
+function menuAt(x, y, items, back) {
+  const at = el('span', 'menu-point');
+  at.style.left = `${x}px`;
+  at.style.top = `${y}px`;
+  at.focus = () => { if (back && back.isConnected) back.focus({ preventScroll: true }); };
+  document.body.append(at);
+  menu(at, items, { align: 'start', onClose: () => at.remove() });
+}
+
 /** Show `content` next to `anchor` until the user clicks elsewhere or presses Escape. */
-function popup(anchor, content, { cls = '', align = 'end' } = {}) {
+function popup(anchor, content, { cls = '', align = 'end', onClose } = {}) {
   if (anchor._popup) { anchor._popup.hidePopover(); return null; }
   const p = el('div', `popup ${cls}`);
   p.popover = 'manual';
@@ -170,6 +188,7 @@ function popup(anchor, content, { cls = '', align = 'end' } = {}) {
     anchor._popup = null;
     anchor.setAttribute('aria-expanded', 'false');
     p.remove();
+    if (onClose) onClose();
   });
   p.place = place;
   return p;
