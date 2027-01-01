@@ -90,6 +90,16 @@ function systemFolders() {
 }
 
 /**
+ * The temp folder lies inside AppData but is fine to use. Windows may name it in short form
+ * (C:\Users\RUNNER~1\...) where the folder has its full name, so both are looked at.
+ */
+function inTemp(abs) {
+  const real = (p) => { try { return fs.realpathSync.native(p); } catch (_) { return p; } };
+  const temp = os.tmpdir();
+  return isInside(temp, abs) || isInside(real(temp), real(abs));
+}
+
+/**
  * Reasons to think twice before making `dir` a project, as [{ code, message, path? }].
  * Advice only: nothing is refused. Codes: DRIVE_ROOT, HOME_FOLDER, SYSTEM_FOLDER,
  * INSIDE_PROJECT, CONTAINS_PROJECT.
@@ -101,8 +111,7 @@ function locationWarnings(dir, childProjects = []) {
   if (path.dirname(abs) === abs) {
     warn('DRIVE_ROOT', 'This is a whole drive. Every image on it, including those of programs, would be added.');
   }
-  // The temp folder lies inside AppData but is fine to use.
-  if (systemFolders().some((s) => isInside(s, abs)) && !isInside(os.tmpdir(), abs)) {
+  if (systemFolders().some((s) => isInside(s, abs)) && !inTemp(abs)) {
     warn('SYSTEM_FOLDER', 'This folder belongs to Windows or to installed programs. Choose a folder of your own.');
   } else if (isInside(abs, os.homedir()) && path.dirname(abs) !== abs) {
     warn('HOME_FOLDER', samePath(abs, os.homedir())

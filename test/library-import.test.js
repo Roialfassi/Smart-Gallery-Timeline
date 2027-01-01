@@ -192,3 +192,23 @@ test('folder browser: risky locations are flagged, photos are counted within lim
   assert.deepStrictEqual(await fsbrowse.countImages(base, { limit: 3 }), { count: 3, capped: true, timedOut: false });
   assert.strictEqual((await fsbrowse.countImages(base, { timeMs: 0 })).timedOut, true);
 });
+
+test('a temp folder that Windows gives under another name is still no system folder', () => {
+  const os = require('os');
+  const temp = os.tmpdir();
+  const other = path.join(TMP, 'temp by another name');
+  fs.symlinkSync(fs.realpathSync.native(temp), other, 'junction');
+  const before = [process.env.TEMP, process.env.TMPDIR];
+  const local = process.env.LOCALAPPDATA;
+  try {
+    process.env.TEMP = other;
+    process.env.TMPDIR = other;
+    process.env.LOCALAPPDATA = path.dirname(fs.realpathSync.native(temp));
+    for (const dir of [base, path.join(fs.realpathSync.native(temp), 'not there yet')]) {
+      assert.ok(!fsbrowse.locationWarnings(dir).some((w) => w.code === 'SYSTEM_FOLDER'), dir);
+    }
+  } finally {
+    for (const [k, v] of [['TEMP', before[0]], ['TMPDIR', before[1]], ['LOCALAPPDATA', local]]) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    fs.unlinkSync(other);
+  }
+});

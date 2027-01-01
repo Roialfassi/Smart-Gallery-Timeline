@@ -3,7 +3,7 @@
 On Windows, with the tools the README names for building the installer. Everything from step 3 on takes about
 half an hour, most of it waiting.
 
-1. Set the number: `npm version 0.2.0-rc.6 --no-git-tag-version`. The installer's name, the program file, **About**,
+1. Set the number: `npm version 0.2.0-rc.7 --no-git-tag-version`. The installer's name, the program file, **About**,
    Settings, Windows' list of apps and the updater all take it from `package.json`. Change it in `Docs/beta/` too.
 2. `npm ci`, then `npm run seed` if `demo-photos` is missing.
 3. `npm test`, then the walkthroughs in `scripts/`: `ui-check.js`, `ui-check-stories.js`, `ui-check-phase4.js`,
