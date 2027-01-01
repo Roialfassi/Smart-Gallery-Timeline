@@ -1,5 +1,5 @@
 SMART GALLERY TIMELINE - FEEDBACK
-Version 0.2.0-rc.6
+Version 0.2.0-rc.7
 
 Answer what you like and leave out the rest. Please don't write names,
 addresses or places you want to keep to yourself. Save this file and give it to

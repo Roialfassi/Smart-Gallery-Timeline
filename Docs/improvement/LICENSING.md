@@ -1,6 +1,6 @@
 # What the installer contains, and under which terms
 
-1 January 2027, for 0.2.0-rc.6. This is an inventory and a reading of the terms by someone who isn't a
+1 January 2027, for 0.2.0-rc.7. This is an inventory and a reading of the terms by someone who isn't a
 lawyer. **It doesn't say that distributing the app is compliant: the open questions below are not settled.**
 Every npm package with version and licence is in `RELEASE.json` next to the installer (`packages`).
 
