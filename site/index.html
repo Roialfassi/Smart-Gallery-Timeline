@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Smart Gallery Timeline: your photo folders as trips on a map</title>
+<meta name="description" content="A Windows app that finds the trips in the photo folders you already have and puts them on a timeline and a map. Nothing is uploaded and there is no account." />
+<meta property="og:title" content="Smart Gallery Timeline" />
+<meta property="og:description" content="Every trip you photographed, back in order. A Windows app for the photo folders you already have." />
+<meta property="og:image" content="https://roialfassi.github.io/Smart-Gallery-Timeline/img/share.jpg" />
+<meta property="og:url" content="https://roialfassi.github.io/Smart-Gallery-Timeline/" />
+<meta property="og:type" content="website" />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="theme-color" content="#0d2f4d" />
+<link rel="icon" href="icon.ico" />
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<a class="skip" href="#what">Skip to what it does</a>
+
+<div class="hero">
+  <svg class="chart" aria-hidden="true"><g class="world"><path class="land" /><path class="way" /></g></svg>
+  <header class="top">
+    <a class="name" href="#">Smart Gallery Timeline</a>
+    <nav aria-label="On this page"><a href="#what">What it does</a><a href="#privacy">Privacy</a><a href="#download">Download</a><a href="https://github.com/Roialfassi/Smart-Gallery-Timeline">GitHub</a></nav>
+  </header>
+  <div class="pitch">
+    <h1>Every trip you photographed, back in order.</h1>
+    <p>Smart Gallery Timeline reads the photo folders you choose, finds the trips in them, and lays them out on a timeline and a map. Nothing is uploaded, and there is no account.</p>
+    <p class="get"><a class="button" data-release="download" href="https://github.com/Roialfassi/Smart-Gallery-Timeline/releases/download/v0.2.0-rc.7/Smart.Gallery.Timeline.Setup.0.2.0-rc.7.exe">Download for Windows</a>
+    <small>Free. Windows 10 or 11, <span data-release="size">199 MB</span>.<br />Version <span data-release="version">0.2.0-rc.7</span><span data-release="kind">, a test version</span></small></p>
+  </div>
+  <div class="stage"></div>
+  <div class="strip">
+    <button class="play" type="button" hidden>Play</button>
+    <ol>
+      <li><button type="button" data-at="499.7,332.6" data-zoom="9" aria-pressed="false"><b>2022</b><img src="img/london-08.webp" alt="The City of London behind the blue steel of Tower Bridge" width="520" height="360" /><strong>London</strong><span>December, 9 photos</span></button></li>
+      <li><button type="button" data-at="532.8,367.8" data-zoom="6.5" aria-pressed="false"><b>2023</b><img src="img/italy-06.webp" alt="Ponte Vecchio over the Arno in Florence" width="520" height="360" /><strong>Italy</strong><span>September, 6 photos</span></button></li>
+      <li><button type="button" data-at="506.4,344" data-zoom="9" aria-pressed="false"><b>2024</b><img src="img/paris-11.webp" alt="The palace of Versailles across its lawn" width="520" height="360" /><strong>Paris</strong><span>May, 11 photos</span></button></li>
+      <li><button type="button" data-at="168.1,390.6" data-zoom="4.5" aria-pressed="false"><b></b><img src="img/california-05.webp" alt="Fog between the cliffs of Yosemite Valley" width="520" height="360" /><strong>California</strong><span>July, 13 photos</span></button></li>
+      <li><button type="button" data-at="888.2,393.8" data-zoom="6" aria-pressed="false"><b>2025</b><img src="img/tokyo-05.webp" alt="Sunset over Tokyo beside the Skytree" width="520" height="360" /><strong>Tokyo</strong><span>March, 7 photos</span></button></li>
+    </ol>
+  </div>
+</div>
+
+<main id="what">
+  <section class="feature">
+    <div class="words">
+      <h2>Point it at a folder. That’s the whole setup.</h2>
+      <p>The app reads when and where each photo was taken and groups them into trips and events. If a trip is split or named wrongly, rename it, split it or join it, and your version stays.</p>
+      <p>Photos without a location still work: events take the name of their folder, and a calendar shows every day that has pictures.</p>
+    </div>
+    <img class="screen" src="img/app-timeline.webp" width="1800" height="1125" loading="lazy" alt="The timeline: a Tokyo trip in March 2025 with its photos, followed by California" />
+  </section>
+
+  <section class="feature sides">
+    <div class="words">
+      <h2>A map with two sides</h2>
+      <div class="switch" role="group" aria-label="Sides of the map"><button type="button" aria-pressed="true" data-side="show">Show</button><button type="button" aria-pressed="false" data-side="tag">Tag</button></div>
+      <div data-words="show"><p><b>Show</b> is for looking. Your trips stand in order of time under the map. Click one to go there, or press Play and travel through all of them.</p></div>
+      <div data-words="tag"><p><b>Tag</b> is for the photos that don’t know where they were. Take a suggestion, type a city, click the map, or drag photos onto it. You can also correct a date, or a camera clock that was wrong.</p><p>The app only suggests. It never fills in a place by itself.</p></div>
+    </div>
+    <div class="screens"><img class="screen" data-picture="show" src="img/app-show.webp" width="1800" height="1125" loading="lazy" alt="The map in Show: a trip to Italy with six photos, and five trips in a row below" /><img class="screen" data-picture="tag" src="img/app-tag.webp" width="1800" height="1125" loading="lazy" alt="The map in Tag: “Where did you take these?” beside photos of Paris, with Paris as the suggestion" /></div>
+  </section>
+
+  <section class="asking">
+    <h2>Search the way you remember</h2>
+    <dl>
+      <div><dt>Italy 2023</dt><dd>a place and a year</dd></div>
+      <div><dt>Paris favorites</dt><dd>only the ones you marked with a heart</dd></div>
+      <div><dt>since 2023 family</dt><dd>your own tags and folder names</dd></div>
+      <div><dt>Rome -food</dt><dd>everything except the plates</dd></div>
+      <div><dt>birthday cake</dt><dd>what the picture shows, after one optional 40 MB download</dd></div>
+    </dl>
+  </section>
+
+  <section class="feature">
+    <div class="words">
+      <h2>Turn a trip into a short film</h2>
+      <p>Pick a trip, and the app chooses varied photos and adds a title, the route and captions. Swap any photo, lock the scenes you like, add your own music, and save an MP4 to send to the family.</p>
+    </div>
+    <img class="screen" src="img/app-story.webp" width="1800" height="1125" loading="lazy" alt="A story of four days in California, with its scenes in a row and the settings of one photo" />
+  </section>
+
+  <section class="also">
+    <h2>Also in the app</h2>
+    <ul>
+      <li><b>Clean up.</b> See near-identical shots side by side, and photos that may be blurry or too dark. It only suggests. Nothing is deleted.</li>
+      <li><b>External drives.</b> Unplug the drive and you can still look around with saved previews.</li>
+      <li><b>Camera formats.</b> HEIC from iPhones, TIFF and RAW open like any other photo.</li>
+      <li><b>Backups.</b> Albums, tags, favorites and stories are backed up every week. Photos are not, so keep your own copy of those.</li>
+    </ul>
+  </section>
+</main>
+
+<section class="private" id="privacy">
+  <div>
+    <h2>Your photos stay in their folder</h2>
+    <p>Browsing a folder doesn’t move, copy or change anything in it. A photo file is written to in one case only: when you tick the box that saves your tags inside the photo.</p>
+    <p>There are no statistics and no account. Place names come with the app, so it works without a connection.</p>
+  </div>
+  <div>
+    <h3>The app goes online in three cases</h3>
+    <dl>
+      <div><dt>You turn on streets on the map</dt><dd>Esri, a map company, sees the area you look at and your internet address. It is off until you agree.</dd></div>
+      <div><dt>You want to search by what photos show</dt><dd>40 MB are downloaded once from huggingface.co and jsdelivr.net. The searching happens on your PC.</dd></div>
+      <div><dt>The app looks for a new version</dt><dd>It asks GitHub, once a day at most. You can turn it off in the Help menu.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<section class="download" id="download">
+  <div class="words">
+    <h2>Download and install</h2>
+    <p><a class="button" data-release="download" href="https://github.com/Roialfassi/Smart-Gallery-Timeline/releases/download/v0.2.0-rc.7/Smart.Gallery.Timeline.Setup.0.2.0-rc.7.exe">Download for Windows</a></p>
+    <p class="soft">Version <span data-release="version">0.2.0-rc.7</span>, <span data-release="date">January 1, 2027</span>, <span data-release="size">199 MB</span><br /><a href="https://github.com/Roialfassi/Smart-Gallery-Timeline/releases">All versions and release notes</a></p>
+  </div>
+  <ol class="steps">
+    <li><b>Keep a copy of your photos somewhere else,</b> as you always should.<span data-release="kind"> This is a test version: the app is made not to change your photos, but it’s still being tried out.</span></li>
+    <li><b>Open the file you downloaded.</b> Windows will probably say “Windows protected your PC”, because the app isn’t signed yet. Choose <b>More info</b>, then <b>Run anyway</b>. You don’t need to be an administrator.</li>
+    <li><b>Look around with the demo photos,</b> or choose <b>Browse a folder</b> and pick one of your own.</li>
+  </ol>
+  <details data-release="check">
+    <summary>Check that the file is the right one</summary>
+    <p>Open PowerShell in your downloads folder and run <code>Get-FileHash "<span data-release="file">Smart.Gallery.Timeline.Setup.0.2.0-rc.7.exe</span>"</code>. The result should be:</p>
+    <p><code data-release="sha">9ea129d68109953c73ac0b7da665c0a94d22693c18d35379fd79f9961d793bd2</code></p>
+  </details>
+  <details>
+    <summary>I use a Mac or Linux</summary>
+    <p>There is no installer for those. If you have Node.js, you can <a href="https://github.com/Roialfassi/Smart-Gallery-Timeline#run-from-source">run it from source</a> in your browser.</p>
+  </details>
+  <details>
+    <summary>I have an older version</summary>
+    <p>Close it and install the new one over it. Don’t uninstall the old one first. Afterwards, don’t go back to the older version with the same library: it may refuse to open it. A backup is made before the update.</p>
+  </details>
+</section>
+
+<footer>
+  <p><a href="https://github.com/Roialfassi/Smart-Gallery-Timeline">Source code</a><a href="https://github.com/Roialfassi/Smart-Gallery-Timeline/issues">Report a problem</a></p>
+  <p class="soft">The photos on this page are the app’s demo photos, from Wikimedia Commons, free to use (CC0 or public domain). Their dates are invented. <a href="https://github.com/Roialfassi/Smart-Gallery-Timeline/blob/main/assets/demo/photos.json">Where each one comes from</a>. This page sets no cookies and counts no visits.</p>
+</footer>
+<script src="land.js" defer></script>
+<script src="page.js" defer></script>
+</body>
+</html>

@@ -1,5 +1,9 @@
 # Smart Gallery Timeline
 
+**[Website](https://roialfassi.github.io/Smart-Gallery-Timeline/)** · **[Download for Windows](https://github.com/Roialfassi/Smart-Gallery-Timeline/releases)**
+
+![The map in Show: a trip to Italy, and five trips in order of time below](site/img/app-show.webp)
+
 Trips, places and years, found in the photo folders you already have. Search with your own
 words ("Italy 2022", "Paris favorites"), open a trip, pick photos, and turn them into a
 slideshow or a video. Everything stays on your computer: no cloud, no account, no build
@@ -9,9 +13,11 @@ step — a Node + Express backend and a vanilla-JS frontend over a SQLite catalo
 
 ### Windows (download the installer)
 
-Grab the latest **`Smart Gallery Timeline Setup <version>.exe`** from the
-[**Releases**](https://github.com/Roialfassi/Smart-Gallery-Timeline/releases/latest) page
-and run it. It's a per-user install (no admin required) that adds Start-menu and desktop
+Get it from the [**website**](https://roialfassi.github.io/Smart-Gallery-Timeline/#download), or take the
+latest `Smart.Gallery.Timeline.Setup.<version>.exe` from the
+[**Releases**](https://github.com/Roialfassi/Smart-Gallery-Timeline/releases) page, and run it. Versions
+marked *Pre-release* there are test versions. Windows will probably say *Windows protected your PC*, because the
+app isn't signed yet: choose **More info**, then **Run anyway**. It's a per-user install (no admin required) that adds Start-menu and desktop
 shortcuts and an uninstaller. Launching it opens a native window with the project launcher —
 click **Look around with demo photos** for a tour, or **Browse a folder** to see your own photos.
 
@@ -228,6 +234,15 @@ tests, builds the installer, starts the packaged app once, and publishes the ins
 a `SHA256SUMS` file. A tag such as `v0.3.0-beta.1` is published as a pre-release. Running
 the workflow by hand from the **Actions** tab builds the installer without publishing it.
 
+## Website
+
+The page at <https://roialfassi.github.io/Smart-Gallery-Timeline/> is the folder `site/`: plain HTML, CSS and one
+script, nothing loaded from elsewhere. The [`Website`](.github/workflows/pages.yml) workflow publishes it when it
+changes on `main` and after every successful release, and fills in the newest download by itself
+(`scripts/build-site.js`). It needs one setting, once: **Settings, Pages, Source: GitHub Actions**.
+
+To see it on your computer, open `site/index.html`. `node scripts/site-pictures.js` takes its pictures of the app again.
+
 ## What it does (by phase)
 
 ### Phase 1 — Core catalog engine
@@ -315,6 +330,8 @@ scripts/                 seed-demo.js, scan-cli.js, build-countries.js, build-ci
 |---|---|
 | `npm start` | Run the server on `127.0.0.1:4173` (override with `PORT`). |
 | `npm run seed` | Regenerate the demo photo library. |
+| `node scripts/build-site.js <folder>` | Copy the website and fill in the newest release. |
+| `node scripts/site-pictures.js` | Take the website's pictures of the app again, with the demo photos. |
 | `npm run scan -- <path>` | Scan a folder from the CLI. |
 | `npm run doctor` | Check Node version + every dependency, and print how to fix what's broken. |
 | `npm test` | Prepare the native module for Node and run the test suite, several files at a time. |
